@@ -1,0 +1,24 @@
+# Derived from hermes-agent v0.23.6 cli-config.yaml.example (no secrets)
+_config_version: 56
+
+database:
+  journal_mode: "wal"
+
+model:
+  default: "anthropic/claude-opus-4.6"
+  provider: "auto"
+  base_url: "https://openrouter.ai/api/v1"
+
+memory:
+  memory_enabled: true
+  user_profile_enabled: true
+  memory_char_limit: 2200   # ~800 tokens
+  user_char_limit: 1375     # ~500 tokens
+  nudge_interval: 10
+
+approvals:
+  mode: "smart"
+  timeout: 300
+  cron_mode: "deny"
+
+context_file_max_chars: 20000

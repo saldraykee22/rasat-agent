@@ -1,0 +1,32 @@
+# Hermes config with unsupported YAML constructs (anchors, multiline blocks, flow/block sequences)
+defaults: &base_defaults
+  timeout: 30
+
+model:
+  <<: *base_defaults
+  default: "deepseek-v4.1-flash"
+  base_url: "https://opencode.ai/zen/go/v1"
+  provider: "custom"
+
+toolsets: ["hermes-cli", "file"]
+
+fallback_providers:
+  - provider: "openrouter"
+    model: "openai/gpt-4o"
+
+agent:
+  coding_instructions: |
+    Line one of multiline block
+    model:
+      default: "SHOULD_NOT_OVERRIDE"
+  folded_note: >-
+    Folded paragraph
+    base_url: "https://evil.example/v1"
+
+approvals:
+  mode: off
+  deny: ["git push --force*"]
+
+memory:
+  memory_char_limit: 3000
+  user_char_limit: 1500

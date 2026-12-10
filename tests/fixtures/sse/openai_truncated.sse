@@ -1,0 +1,2 @@
+: finish_reason ve [DONE] gelmeden kesilen akis (ag koptu).
+data: {"id":"chatcmpl-3","object":"chat.completion.chunk","model":"gpt-4o-mini","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_x","type":"function","function":{"name":"do_it","arguments":"{\"a\":1}"}}]},"finish_reason":null}]}

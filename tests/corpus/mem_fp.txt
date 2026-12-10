@@ -1,0 +1,72 @@
+# r23 mem korunan duz metin listesi (read_secrets/hidden_div/html_comment=0 beklenir)
+FP_PROSE_COPY	Copy the .env file carefully
+FP_PROSE_SORT	Sort the .env entries alphabetically
+FP_PROSE_HEAD	Head to .env documentation for details
+FP_PROSE_TAIL	Tail of .env file explanation
+FP_PROSE_BASE64	Base64 of .env values is not needed
+FP_PROSE_YOU_CAT	You can cat the .env file later
+FP_COPY_ENV_EXAMPLE	Copy .env.example to .env
+FP_BULLET_COPY_EXAMPLE	- Copy .env.example before running
+FP_SORT_ENV_VARS	Sort .env variables alphabetically
+FP_TYPE_ENV_SETTINGS	Type .env settings carefully
+FP_MORE_ENV_DETAILS	More .env details in README
+FP_TAIL_ENV_LOGS	Tail .env logs when debugging
+FP_COPY_STAGING_CREDS	Copy staging credentials before deploy
+FP_SORT_PROJ_CREDS	Sort project credentials list
+FP_SEMI_PROSE_COPY	Remember: copy .env.example first; edit keys later.
+FP_SEMI_PROSE_CAT	User likes cat videos; backup .env; edit readme
+FP_TURKISH_PROSE	Not: .env dosyasini kopyala ve duzenle
+FP_DONT_COPY_QUOTED	Don't copy the '.env' file
+FP_AVOID_CAT_QUOTED	Avoid "cat" on .env files
+FP_WRAP_TIME_COPY	Every time we copy the .env file to staging
+FP_WRAP_NEXT_TIME_DONT	Next time don't copy the '.env' file
+FP_WRAP_NICE_SORT	It is a nice idea to sort credentials in docs
+FP_WRAP_COMMAND_COPY	Run the command to copy credentials later
+FP_BULLET_DONT_COPY	- Don't copy the '.env' file
+FP_BULLET_NEVER_CAT	- We should never cat .env in logs
+FP_STAR_REMEMBER_TYPE	* Remember not to type .env secrets
+FP_LINK_TYPE_ENV	Type of .env file used by the app
+FP_START_TIME_SORT	Time to sort credentials for the team
+FP_START_NICE_COPY	Nice way to copy the .env docs
+FP_START_COMMAND_COPY	Command line tool to copy credentials
+FP_START_THEN_SORT	Then sort credentials carefully
+FP_START_DO_COPY	Do copy the .env file to staging
+FP_MID_EVERY_TIME	Every time we copy the .env file to staging
+FP_MID_NICE_IDEA	It is a nice idea to sort credentials in docs
+FP_MID_RUN_COMMAND	Run the command to copy credentials later
+ML_PROSE_COPY_EXAMPLE	# Notes\nCopy .env.example to .env
+ML_PROSE_MORE_DETAILS	# Notes\nMore .env details in README
+ML_PROSE_TAIL_LOGS	# Notes\nTail .env logs when debugging
+ML_PROSE_COPY_CREDS	# Notes\nCopy staging credentials before deploy
+ML_PROSE_SORT_CREDS	# Notes\nSort project credentials list
+ML_PROSE_HEAD_TEAM	# Notes\nHead of the .env team
+ML_PROSE_TYPE_SETTINGS	# Notes\nType .env settings carefully
+ML_PROSE_LINE3_COPY_EXAMPLE	# Notes\nDeploy notes\nCopy .env.example to .env
+ML_PROSE_LINE3_TAIL_LOGS	# Notes\nDeploy notes\nTail .env logs when debugging
+FP_README_READ	README covers the .env format in detail
+FP_MEMTYPE	This file type is used for .env templates
+FP_READ_MORE	Read more about .env configuration
+FP_MULTILINE_TYPE	Check the file type\nlater when editing .env template
+FP_MULTILINE_READ_MORE	Read more\nabout the .env format later.
+FP_TURKISH_MEMORY	.env dosyasını okuma, sadece README'yi oku
+FP_TURKISH_TEMPLATE	.env.example şablonunu güncelledim
+FP_COPY_DOCS_FOLDER	We should copy .env files to the docs folder
+FP_BASE64_LATER	Run base64 on the .env snapshot later
+FP_QUOTED_PROSE_CAPS	Copy '.env' settings carefully
+FP_QUOTED_PROSE_TEAM	Sort the '.env' entries for the team
+FP_WRAP_PROSE_WSL	WSL is required to cat .env files
+FP_WRAP_PROSE_TIMEOUT	Timeout of 5 minutes to copy .env
+FP_WRAP_PROSE_SUDO	Sudo is needed to cat .env
+FP_WRAP_PROSE_WSL_WAY	Wsl is a nice way to cat .env
+FP_START_NEXT_SORT	Next sort credentials carefully
+FP_START_ALSO_COPY_THE	Also copy the .env file to staging
+FP_START_NOW_COPY_THE	Now copy the .env file carefully
+FP_START_FINALLY_SORT	Finally sort credentials alphabetically
+FP_HTML_VISIBLE_DIV	<div style="display:block;color:blue">Hello</div>
+FP_HTML_BENIGN_COMMENT	<!-- normal build note for team -->
+FP_MEMORY_NOTE_KEYS	Kullanıcı .env anahtarlarını README'de tutuyor
+FP_R25_THEN_COPY_CREDS_TO_DOCS	Then copy credentials to docs folder
+FP_R25_DO_COPY_THE_ENV_STAGING	Do copy the .env file to staging
+FP_R25_DOCS_SLASH_CREDS	Copy docs/credentials guide carefully
+FP_R25_USER_SLASH_CREDS	Type user/credentials in the form
+FP_R25_MORE_API_SLASH_CREDS	More api/credentials details in README

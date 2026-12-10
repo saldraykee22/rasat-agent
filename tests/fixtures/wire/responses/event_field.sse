@@ -1,0 +1,9 @@
+event: response.output_text.delta
+data: {"delta":"alan"}
+
+event: response.output_text.delta
+data: {"delta":" fallback"}
+
+event: response.completed
+data: {"response":{"status":"completed"}}
+

@@ -1,0 +1,7 @@
+: arguments gecerli JSON degil; onarim yapilmamali.
+data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_bad","type":"function","function":{"name":"kaydet","arguments":"{\"kayit\":"}}]},"finish_reason":null}]}
+
+data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+
+data: [DONE]
+

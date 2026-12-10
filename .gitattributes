@@ -1,0 +1,4 @@
+* text=auto eol=lf
+*.exe binary
+*.iso binary
+*.7z binary

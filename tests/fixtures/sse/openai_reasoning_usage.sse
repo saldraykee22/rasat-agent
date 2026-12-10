@@ -1,0 +1,13 @@
+: reasoning_content + content + usage ayni akista.
+data: {"choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":null,"content":""},"finish_reason":null}]}
+
+data: {"choices":[{"index":0,"delta":{"reasoning_content":"Önce "},"finish_reason":null}]}
+
+data: {"choices":[{"index":0,"delta":{"reasoning_content":"düşünelim."},"finish_reason":null}]}
+
+data: {"choices":[{"index":0,"delta":{"content":"Cevap: 4"},"finish_reason":null}]}
+
+data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":9,"completion_tokens":5,"total_tokens":14}}
+
+data: [DONE]
+

@@ -1,0 +1,7 @@
+build/
+dist/
+.env
+*.o
+*.obj
+tests/net/testcerts/
+__pycache__/
