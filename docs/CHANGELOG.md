@@ -3,7 +3,7 @@
 All notable changes to Rasat Agent are recorded here. This project follows
 [Semantic Versioning](https://semver.org/).
 
-## Unreleased — 0.1.0
+## 0.1.0-beta — 2026-12-10
 
 ### Added
 - Bilingual (English/Turkish) interface: `--lang en|tr`, `RASAT_LANG`, `config.yaml`
