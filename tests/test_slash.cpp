@@ -127,6 +127,14 @@ struct FakeState {
     int effort_calls = 0;
     bool effort_ok = true;
     std::string effort_err;
+    // v1x-ux /resume
+    std::vector<rasat::SlashSessionInfo> sessions;
+    bool sessions_ok = true;
+    std::string sessions_err;
+    bool resume_hooks = true;
+    bool resume_ok = true;
+    std::string resume_err;
+    std::vector<std::string> resumed_ids;
 };
 
 static rasat::SlashHooks make_hooks(FakeState *f) {
@@ -177,6 +185,24 @@ static rasat::SlashHooks make_hooks(FakeState *f) {
         f->effort = out;
         return true;
     };
+    if (f->resume_hooks) {
+        h.list_sessions = [f](std::vector<rasat::SlashSessionInfo> &out, std::string &err) -> bool {
+            if (!f->sessions_ok) {
+                err = f->sessions_err;
+                return false;
+            }
+            out = f->sessions;
+            return true;
+        };
+        h.resume_session = [f](const std::string &id, std::string &err) -> bool {
+            f->resumed_ids.push_back(id);
+            if (!f->resume_ok) {
+                err = f->resume_err;
+                return false;
+            }
+            return true;
+        };
+    }
     return h;
 }
 
@@ -616,6 +642,138 @@ static void test_model_changes_session_requests() {
     CHECK_NOT_CONTAINS((*tr.requests)[0], "\"model\":\"model-a\"");
 }
 
+// ---------------------------------------------------------------- /resume
+
+static rasat::SlashSessionInfo fake_session(const char *id, const char *title,
+                                            unsigned long long modified) {
+    rasat::SlashSessionInfo s;
+    s.id = id;
+    s.title = title;
+    s.modified_unix = modified;
+    s.message_count = 3;
+    return s;
+}
+
+static void test_resume() {
+    FakeState f;
+    f.cwd = g_root_utf8;
+    f.sessions.push_back(fake_session("0123456789abcdef", "ilk konu", 1796600000ULL));
+    f.sessions.push_back(fake_session("fedcba9876543210", "ikinci konu", 1796510000ULL));
+
+    // Argumansiz: numarali liste (baslik + tarih + kimlik), yukleme yok.
+    {
+        const rasat::SlashResult r = rasat::execute_slash_command("/resume", make_hooks(&f));
+        CHECK(r.handled);
+        CHECK(r.action == rasat::SlashAction::None);
+        const std::string text = join_lines(r.lines);
+        CHECK_CONTAINS(text, "1.");
+        CHECK_CONTAINS(text, "ilk konu");
+        CHECK_CONTAINS(text, "0123456789abcdef");
+        CHECK_CONTAINS(text, "2.");
+        CHECK_CONTAINS(text, "ikinci konu");
+        CHECK(f.resumed_ids.empty());
+    }
+    // Numarayla surdurme.
+    {
+        const rasat::SlashResult r = rasat::execute_slash_command("/resume 2", make_hooks(&f));
+        CHECK(r.action == rasat::SlashAction::ResumeSession);
+        CHECK(r.resume_id == "fedcba9876543210");
+        CHECK(f.resumed_ids.size() == 1 && f.resumed_ids[0] == "fedcba9876543210");
+    }
+    // Turkce takma ad /devam.
+    {
+        f.resumed_ids.clear();
+        const rasat::SlashResult r = rasat::execute_slash_command("/devam 1", make_hooks(&f));
+        CHECK(r.action == rasat::SlashAction::ResumeSession);
+        CHECK(r.resume_id == "0123456789abcdef");
+    }
+    // Kimlikle dogrudan surdurme.
+    {
+        f.resumed_ids.clear();
+        const rasat::SlashResult r =
+            rasat::execute_slash_command("/resume 0123456789abcdef", make_hooks(&f));
+        CHECK(r.action == rasat::SlashAction::ResumeSession);
+        CHECK(r.resume_id == "0123456789abcdef");
+    }
+    // Aralik disi numara: hata, yukleme yok.
+    {
+        f.resumed_ids.clear();
+        const rasat::SlashResult r = rasat::execute_slash_command("/resume 99", make_hooks(&f));
+        CHECK(r.action == rasat::SlashAction::None);
+        CHECK(f.resumed_ids.empty());
+    }
+    // Sifir numara gecersiz.
+    {
+        f.resumed_ids.clear();
+        const rasat::SlashResult r = rasat::execute_slash_command("/resume 0", make_hooks(&f));
+        CHECK(r.action == rasat::SlashAction::None);
+        CHECK(f.resumed_ids.empty());
+    }
+    // Yukleme basarisiz: hata satiri, ResumeSession aksiyonu YOK (oturma dokunulmaz).
+    {
+        f.resumed_ids.clear();
+        f.resume_ok = false;
+        f.resume_err = "oturum dosyasi bozuk";
+        const rasat::SlashResult r = rasat::execute_slash_command("/resume 1", make_hooks(&f));
+        CHECK(r.action == rasat::SlashAction::None);
+        CHECK_CONTAINS(join_lines(r.lines), "oturum dosyasi bozuk");
+        f.resume_ok = true;
+        f.resume_err.clear();
+    }
+    // Liste hatasi: hata satiri, yukleme yok.
+    {
+        f.resumed_ids.clear();
+        f.sessions_ok = false;
+        f.sessions_err = "sessions klasoru okunamadi";
+        const rasat::SlashResult r = rasat::execute_slash_command("/resume", make_hooks(&f));
+        CHECK(r.action == rasat::SlashAction::None);
+        CHECK_CONTAINS(join_lines(r.lines), "sessions klasoru okunamadi");
+        CHECK(f.resumed_ids.empty());
+        f.sessions_ok = true;
+        f.sessions_err.clear();
+    }
+    // Bos liste: acik bilgi satiri.
+    {
+        FakeState empty;
+        empty.cwd = g_root_utf8;
+        const rasat::SlashResult r = rasat::execute_slash_command("/resume", make_hooks(&empty));
+        CHECK(r.action == rasat::SlashAction::None);
+        CHECK(!r.lines.empty());
+    }
+    // Hook yoksa desteklenmiyor satiri (GUI yolu).
+    {
+        FakeState bare;
+        bare.cwd = g_root_utf8;
+        bare.resume_hooks = false;
+        const rasat::SlashResult r = rasat::execute_slash_command("/resume", make_hooks(&bare));
+        CHECK(r.handled);
+        CHECK(r.action == rasat::SlashAction::None);
+        CHECK(!r.lines.empty());
+    }
+    // 20 ust siniri: liste kirpilir, 21 numarali secilemez.
+    {
+        FakeState many;
+        many.cwd = g_root_utf8;
+        for (int i = 0; i < 25; ++i) {
+            char idbuf[32];
+            std::snprintf(idbuf, sizeof idbuf, "%016x", (unsigned)i);
+            many.sessions.push_back(fake_session(idbuf, "konu", 1796600000ULL));
+        }
+        const rasat::SlashResult r = rasat::execute_slash_command("/resume", make_hooks(&many));
+        CHECK(r.lines.size() <= 22); // baslik + 20 satir + altbilgi
+        const rasat::SlashResult r21 =
+            rasat::execute_slash_command("/resume 21", make_hooks(&many));
+        CHECK(r21.action == rasat::SlashAction::None);
+    }
+    // /help iki adi da icerir.
+    {
+        const rasat::SlashResult r = rasat::execute_slash_command("/help", make_hooks(&f));
+        const std::string text = join_lines(r.lines);
+        CHECK_CONTAINS(text, "/resume");
+        CHECK_CONTAINS(text, "/devam");
+    }
+}
+
 // ---------------------------------------------------------------- main
 
 int main() {
@@ -645,6 +803,7 @@ int main() {
     test_ping_transport();
     test_test_command();
     test_model_changes_session_requests();
+    test_resume();
 
     remove_tree(g_root);
     std::printf("%d/%d PASS\n", g_pass, g_pass + g_fail);

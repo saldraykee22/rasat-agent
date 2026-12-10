@@ -2,10 +2,10 @@
 # Surum dizesi + VERSIONINFO testi (v0.1). Cikti: son satir "N/N PASS".
 #
 # Denetlenenler
-#   1. Surum TEK yerde: "0.1.0-beta" dizgesi yalniz src/app/app_common.cpp icinde.
+#   1. Surum TEK yerde: "0.1.1-beta" dizgesi yalniz src/app/app_common.cpp icinde.
 #   2. app_user_agent surumden turer (ayri elle yazilmis surum yok).
-#   3. src/rasat.rc FileVersion/ProductVersion 0.1.0.0 = surumun 4 parcali karsiligi.
-#   4. build/rasat.exe --version ciktisi: "rasat 0.1.0-beta (derleme: YYYY-AA-GG)".
+#   3. src/rasat.rc FileVersion/ProductVersion 0.1.1.0 = surumun 4 parcali karsiligi.
+#   4. build/rasat.exe --version ciktisi: "rasat 0.1.1-beta (derleme: YYYY-AA-GG)".
 #   5. Exe'de VERSIONINFO kaynagi var (UTF-16LE ProductName/FileVersion/MIT).
 #
 # Exe yoksa ya da kaynaklardan eskiyse bir kez derlenir (tools/build.sh).
@@ -25,7 +25,7 @@ fail=0
 ok() { pass=$((pass + 1)); }
 no() { fail=$((fail + 1)); echo "FAIL: $1"; }
 
-VERSION_EXPECTED="0.1.0-beta"
+VERSION_EXPECTED="0.1.1-beta"
 VERSION="$(sed -n 's/.*kAppVersion\[\] = "\(.*\)";.*/\1/p' src/app/app_common.cpp | head -1)"
 if [ "$VERSION" != "$VERSION_EXPECTED" ]; then
     no "kaynak surum dizgesi '$VERSION' (beklenen '$VERSION_EXPECTED')"

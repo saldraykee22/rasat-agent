@@ -56,10 +56,11 @@ std::string memory_tool_system_prompt_block();
 // Oturumu / bellek ici durumu temizler (test izolasyonu ve /new icin).
 void memory_tool_reset_session();
 
-// Test incelemesi icin salt-okuma depo erisimi. UYARI: kilit ALMAZ; UI iş
-// parçacığında tur çalışırken kullanmak veri yarışıdır (r19-K02). UI/CLI
-// görünümü için memory_tool_snapshot() kullanın.
-const MemoryStore &memory_tool_store();
+// Test incelemesi icin depo erisimi (R27-U1): kilit altinda alinan TAM kopya
+// doner. Eski kilitsiz ham referans API'si (memory_tool_store) kaldirildi:
+// uretimde cagirani yoktu ve UI is parcasindan tur calisirken okumak veri
+// yarisidir (r19-K02). Uretim gorunumu icin memory_tool_snapshot() kullanin.
+MemoryStore memory_tool_store_copy();
 
 // r19-K02: depo görünümünün kilit altında alınan anlık kopyası. Tur çalışırken
 // işçi memory_tool() çağrıları vektörleri yeniden ayırsa bile dönen değer

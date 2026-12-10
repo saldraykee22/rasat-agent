@@ -763,7 +763,9 @@ void memory_tool_reset_session() {
     g_rt.session_loaded = false;
 }
 
-const MemoryStore &memory_tool_store() {
+MemoryStore memory_tool_store_copy() {
+    CsLockGuard guard(&g_rt.cs);
+    ensure_loaded_unlocked();
     return g_rt.store;
 }
 

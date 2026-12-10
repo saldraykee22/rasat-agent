@@ -4,7 +4,7 @@
 //
 // Komutlar: /help (/yardım), /new (/yeni), /stop (/dur), /model [ad],
 // /provider [ad], /effort [seviye], /memory (/hafıza), /yolo [on|off|status],
-// /cwd [yol], /test; /çıkış|/exit yalniz CLI'de.
+// /cwd [yol], /test, /resume (/devam) [n|kimlik]; /çıkış|/exit yalniz CLI'de.
 // Etki gerektiren komutlar (yeni oturum, calisma klasoru, tur iptali) SlashAction
 // olarak doner; gercek uygulama cagiran arayuzundur (tek davranis kaynagi bu modul).
 #ifndef RASAT_APP_SLASH_H
@@ -27,7 +27,17 @@ enum class SlashAction {
     ToggleYolo,  // /yolo: onay modu degistirildi (set_mode cagrildi)
     ChangeCwd,   // /cwd: yol dogrulandi; chdir + oturum kurulumu cagirana ait
     ChangeProvider, // /provider: saglayici degisti; yeni oturum cagirana ait
+    ResumeSession, // /resume <n|kimlik>: oturum yuklendi (swap resume_session hook'unun isidir)
     ExitChat     // /çıkış, /exit
+};
+
+// /resume listesi icin oturum ozeti. Arayuz doldurur (CLI: session_archive);
+// tarih slash katmaninda UTC olarak bicimlenir, arayuz ham saniyeyi verir.
+struct SlashSessionInfo {
+    std::string id;                    // valid session id (16 kucuk hex)
+    std::string title;                 // kisa baslik (redakte edilmis)
+    unsigned long long modified_unix = 0; // son yazim zamani (UTC saniye)
+    size_t message_count = 0;
 };
 
 // /memory icin hafiza deposu gorunumu (memur: uygulama katmani).
@@ -71,6 +81,12 @@ struct SlashHooks {
     std::function<void(ApprovalMode)> set_mode;
     std::function<MemoryTargetView(const std::string &target)> memory;  // "memory" / "user"
     std::function<SlashPingResult()> ping;
+    // v1x-ux: /resume — kayitli oturum listesi + yukleme. Hook yoksa komut
+    // "bu arayuzde desteklenmiyor" satiriyla reddedilir (GUI yolu). Yukleme
+    // basarisizsa (false) mevcut oturum DEGISTIRILMEDEN hata satiri yazilir;
+    // basari turev nesnenin swap'i hook'un icinde yapilir.
+    std::function<bool(std::vector<SlashSessionInfo> &out, std::string &err)> list_sessions;
+    std::function<bool(const std::string &session_id, std::string &err)> resume_session;
 };
 
 struct SlashResult {
@@ -79,6 +95,7 @@ struct SlashResult {
     std::vector<std::string> lines;  // ekrana yazilacak satirlar (UTF-8, redakte)
     std::wstring cwd_abs;            // ChangeCwd: dogrulanmis mutlak yol
     std::string cwd_utf8;            // ChangeCwd: ayni yolun UTF-8 gosterimi
+    std::string resume_id;           // ResumeSession: yuklenen oturum kimligi
 };
 
 // Ortak yardim listesi (CLI /help ve GUI ayni metni yazar).

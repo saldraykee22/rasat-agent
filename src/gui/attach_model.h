@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+#include "core/sensitive_name.h"
+
 namespace rasat {
 
 const size_t kAttachFileMaxBytes = 256 * 1024;   // dosya başına 256 KB
@@ -29,15 +31,7 @@ inline std::string attach_name_from_path(const std::string &path) {
 }
 
 inline std::string attach_extension_lower(const std::string &name) {
-    const size_t dot = name.find_last_of('.');
-    if (dot == std::string::npos || dot + 1 >= name.size())
-        return std::string();
-    std::string ext = name.substr(dot + 1);
-    for (size_t i = 0; i < ext.size(); ++i) {
-        if (ext[i] >= 'A' && ext[i] <= 'Z')
-            ext[i] = static_cast<char>(ext[i] - 'A' + 'a');
-    }
-    return ext;
+    return name_extension_lower(name);
 }
 
 inline bool attach_is_image_name(const std::string &name) {
@@ -46,22 +40,7 @@ inline bool attach_is_image_name(const std::string &name) {
            ext == "webp" || ext == "ico" || ext == "tif" || ext == "tiff";
 }
 
-inline bool attach_name_sensitive(const std::string &name) {
-    if (name.empty())
-        return false;
-    if (name[0] == '.')
-        return true; // .env, .gitignore, .ssh...
-    const std::string ext = attach_extension_lower(name);
-    if (ext == "pem" || ext == "key" || ext == "pfx" || ext == "p12" || ext == "kdbx" ||
-        ext == "env")
-        return true;
-    std::string low = name;
-    for (size_t i = 0; i < low.size(); ++i)
-        if (low[i] >= 'A' && low[i] <= 'Z')
-            low[i] = static_cast<char>(low[i] - 'A' + 'a');
-    return low == "id_rsa" || low == "id_dsa" || low == "id_ecdsa" || low == "id_ed25519" ||
-           low == "credentials" || low == "secrets" || low == "ntuser.dat";
-}
+inline bool attach_name_sensitive(const std::string &name) { return file_name_sensitive(name); }
 
 inline bool attach_total_within_limit(size_t current_bytes, size_t add_bytes) {
     if (add_bytes > kAttachTotalMaxBytes)
@@ -104,13 +83,29 @@ inline std::string attach_xml_escape(const std::string &s) {
 }
 
 inline std::string attach_format_block(const std::string &name, const std::string &utf8_text) {
-    // "</dosya" dizisi kaçırılır: içerik blok sınırını kapatamaz.
+    // "</dosya" dizisi kucuk/buyuk harften bagimsiz kacirilir (R27-U7): icerik
+    // blok sinirini kapatamaz. Kacis sonrasi harfler ozgun bicimiyle korunur.
     std::string body;
     body.reserve(utf8_text.size() + 8);
+    const char kClose[] = "</dosya";
+    const size_t kCloseLen = 7;
     for (size_t i = 0; i < utf8_text.size();) {
-        if (utf8_text.compare(i, 7, "</dosya") == 0) {
-            body += "&lt;/dosya";
-            i += 7;
+        bool is_close = (i + kCloseLen <= utf8_text.size());
+        if (is_close) {
+            for (size_t k = 0; k < kCloseLen; ++k) {
+                char c = utf8_text[i + k];
+                if (c >= 'A' && c <= 'Z')
+                    c = static_cast<char>(c - 'A' + 'a');
+                if (c != kClose[k]) {
+                    is_close = false;
+                    break;
+                }
+            }
+        }
+        if (is_close) {
+            body += "&lt;/";
+            body.append(utf8_text, i + 2, kCloseLen - 2);
+            i += kCloseLen;
         } else {
             body.push_back(utf8_text[i]);
             ++i;

@@ -1,4 +1,4 @@
-// rasat.exe - Windows XP / 2000 icin tek dosya AI ajan istemcisi (v0.1.0-beta).
+// rasat.exe - Windows XP / 2000 icin tek dosya AI ajan istemcisi (v0.1.1-beta).
 //   rasat.exe --test net              katmanli ag teshisi (DNS/TCP/TLS/HTTP)
 //   rasat.exe ask "<soru>"            OpenAI uyumlu /chat/completions
 //   rasat.exe chat [--yolo]           etkilesimli sohbet (REPL)
@@ -14,6 +14,7 @@
 
 #include "cJSON.h"
 #include "app/app_common.h"
+#include "app/session_archive.h"
 #include "app/skills_bundle.h"
 #include "app/slash.h"
 #include "core/agent_loop.h"
@@ -687,6 +688,46 @@ int cmd_chat(bool yolo, const rasat::ConfigOverrides &ov, const std::string &eff
             session->set_reasoning_effort(out);
         return true;
     };
+    // v1x-ux: /resume — GUI'nin kullandigi arsiv yukleme yolunun CLI karsiligi
+    // (setup_resumed_session + restore_history; swap yalniz tam basarida).
+    hooks.list_sessions = [&t](std::vector<rasat::SlashSessionInfo> &out, std::string &err) -> bool {
+        std::vector<rasat::SessionSummary> list;
+        if (!rasat::list_sessions(t, 20, list, err))
+            return false;
+        out.clear();
+        for (size_t i = 0; i < list.size(); ++i) {
+            rasat::SlashSessionInfo info;
+            info.id = list[i].id;
+            info.title = list[i].title;
+            info.modified_unix = list[i].modified_unix;
+            info.message_count = list[i].message_count;
+            out.push_back(info);
+        }
+        return true;
+    };
+    hooks.resume_session = [&t, &session, &yolo, &ui](const std::string &id,
+                                                      std::string &err) -> bool {
+        rasat::AgentConfig cfg;
+        fill_agent_config(t, yolo, cfg);
+        rasat::AgentUi rui = ui;
+        std::vector<std::string> notes;
+        std::vector<std::string> history;
+        if (!rasat::setup_resumed_session(t, cfg.tool_ctx.cwd_utf8, id, cfg, rui, notes,
+                                          history, err))
+            return false;
+        rasat::ChatTransport transport = rasat::make_https_provider_transport(t.cfg, t.ca_path);
+        std::unique_ptr<rasat::AgentSession> resumed(new rasat::AgentSession(cfg, transport, rui));
+        std::string rerr;
+        if (!resumed->restore_history(history, rerr)) {
+            err = rerr;
+            return false;
+        }
+        resumed->set_reasoning_effort(t.cfg.reasoning_effort);
+        session = std::move(resumed); // swap: yalniz tum adimlar basarinca
+        for (size_t i = 0; i < notes.size(); ++i)
+            outln("! " + rasat::sanitize_output(notes[i]));
+        return true;
+    };
     hooks.ping = [&t]() {
         // r19-O05: önceki tur Ctrl+C ile iptal edilmiş olsa da /test temiz başlar.
         // (Aksi halde g_cancel == 1 kalır ve her /test "iptal edildi" derdi.)
@@ -736,6 +777,8 @@ int cmd_chat(bool yolo, const rasat::ConfigOverrides &ov, const std::string &eff
                 break;
             case rasat::SlashAction::ToggleYolo:
                 break; // mod ve yolo bayragi hooks.set_mode icinde degisti
+            case rasat::SlashAction::ResumeSession:
+                break; // oturum swap'i hooks.resume_session icinde yapildi
             case rasat::SlashAction::ChangeCwd:
                 if (!SetCurrentDirectoryW(sr.cwd_abs.c_str())) {
                     outln(std::string(rasat::L("! could not switch folder: ",

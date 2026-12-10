@@ -33,6 +33,8 @@ b t_conf tests/test_config.cpp src/core/i18n.cpp src/core/reasoning.cpp src/core
 b t_envw tests/test_env_write.cpp src/core/i18n.cpp src/core/reasoning.cpp src/core/config.cpp src/core/provider.cpp src/core/model_list.cpp src/core/wire_common.cpp src/core/wire_anthropic.cpp src/core/wire_responses.cpp src/core/yaml_min.cpp src/core/text.cpp src/platform/winenv.cpp src/platform/fs_win32.cpp src/core/sse.cpp
 b t_ui tests/test_ui_bridge.cpp src/gui/ui_bridge.cpp
 b t_composer tests/test_composer.cpp
+b t_layoutw tests/test_layout_widths.cpp
+b t_attachread tests/test_attach_read.cpp src/core/i18n.cpp src/core/text.cpp src/gui/attach_read.cpp src/platform/fs_win32.cpp src/platform/winenv.cpp
 b t_gui_model tests/test_gui_model.cpp src/core/i18n.cpp src/gui/transcript_model.cpp src/gui/theme.cpp src/core/text.cpp src/platform/fs_win32.cpp src/platform/winenv.cpp -lgdi32
 b t_view tests/test_transcript_view.cpp src/core/i18n.cpp src/gui/transcript_view.cpp src/gui/transcript_model.cpp src/gui/theme.cpp src/gui/ui_bridge.cpp src/core/text.cpp src/platform/fs_win32.cpp src/platform/winenv.cpp -lgdi32
 b t_http tests/test_http.cpp src/core/http.cpp src/core/text.cpp src/platform/winenv.cpp

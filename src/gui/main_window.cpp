@@ -26,8 +26,10 @@
 #include "core/reasoning.h"
 #include "core/text.h"
 #include "gui/attach_model.h"
+#include "gui/attach_read.h"
 #include "gui/composer_model.h"
 #include "gui/focus_order.h"
+#include "gui/layout_widths.h"
 #include "gui/sidebar.h"
 #include "gui/theme.h"
 #include "gui/transcript_model.h"
@@ -281,6 +283,13 @@ struct MainWindowState {
     HWND h_btn_browse;
     HWND h_status;
 
+    // v1x-ux: genislik kirpilmalari — combo istenen kutu genisligi (olculen en
+    // uzun model metni + pay; 0 = varsayilan) ve son durum cubugu metinleri.
+    int cmb_model_want_px;
+    std::string status_text0;
+    std::string status_text1;
+    std::string status_text2;
+
     // v0.1 düşünme seviyesi + "/" önerisi + dosya ekleme
     HWND h_lbl_effort;
     HWND h_cmb_effort;
@@ -344,6 +353,7 @@ struct MainWindowState {
           h_lbl_cwd(NULL),
           h_btn_browse(NULL),
           h_status(NULL),
+          cmb_model_want_px(0),
           h_lbl_effort(NULL),
           h_cmb_effort(NULL),
           h_btn_attach(NULL),
@@ -378,6 +388,7 @@ void handle_slash_command(MainWindowState *st, const std::string &line);
 void on_send_clicked(MainWindowState *st);
 void layout_controls(MainWindowState *st);
 void update_status_bar(MainWindowState *st);
+void update_status_parts(MainWindowState *st, int client_w);
 void apply_reasoning_effort(MainWindowState *st, const std::string &effort);
 std::string effort_combo_selected(MainWindowState *st);
 void populate_effort_combo(MainWindowState *st);
@@ -508,6 +519,51 @@ void populate_effort_combo(MainWindowState *st) {
     }
 }
 
+// v1x-ux: kontrolun kendi yazitigiyla metin genisligini olcer (kirpilma onleme).
+int measure_ctrl_text_px(HWND hwnd, const std::wstring &text) {
+    if (hwnd == NULL || text.empty())
+        return 0;
+    HDC dc = GetDC(hwnd);
+    if (dc == NULL)
+        return 0;
+    HFONT font = (HFONT)SendMessageW(hwnd, WM_GETFONT, 0, 0);
+    HFONT old_font = (font != NULL) ? (HFONT)SelectObject(dc, font) : NULL;
+    SIZE sz;
+    ZeroMemory(&sz, sizeof(sz));
+    int w = 0;
+    if (GetTextExtentPoint32W(dc, text.c_str(), (int)text.size(), &sz))
+        w = (int)sz.cx;
+    if (old_font != NULL)
+        SelectObject(dc, old_font);
+    ReleaseDC(hwnd, dc);
+    return w;
+}
+
+// v1x-ux: combo icerigi doldurulduktan sonra kutu ve acilir liste genisligini
+// en uzun model adina gore ayarlar. Kutu genisligi layout_controls'ta uygulanir.
+void apply_model_combo_widths(MainWindowState *st, const std::vector<std::string> &models) {
+    if (st == nullptr || st->h_cmb_model == NULL)
+        return;
+    int longest = 0;
+    for (size_t i = 0; i < models.size(); ++i) {
+        const int w = measure_ctrl_text_px(st->h_cmb_model, utf8_to_utf16(models[i]));
+        if (w > longest)
+            longest = w;
+    }
+    const int cur = measure_ctrl_text_px(st->h_cmb_model,
+                                         utf8_to_utf16(st->target.cfg.model));
+    if (cur > longest)
+        longest = cur;
+    if (longest > 0)
+        st->cmb_model_want_px = longest + st->theme.sc(30); // acilir ok + ic paylar
+    RECT rc;
+    int box_w = 0;
+    if (GetClientRect(st->h_cmb_model, &rc))
+        box_w = (int)(rc.right - rc.left);
+    SendMessageW(st->h_cmb_model, CB_SETDROPPEDWIDTH,
+                 (WPARAM)compute_combo_drop_width(box_w, longest, st->theme.sc(24)), 0);
+}
+
 void populate_model_combo(MainWindowState *st) {
     if (st == nullptr || st->h_cmb_model == NULL)
         return;
@@ -553,6 +609,7 @@ void populate_model_combo(MainWindowState *st) {
     } else if (!unique.empty()) {
         SetWindowTextW(st->h_cmb_model, utf8_to_utf16(unique[0]).c_str());
     }
+    apply_model_combo_widths(st, unique);
 }
 
 void sync_menu_checks(MainWindowState *st) {
@@ -607,26 +664,38 @@ void update_status_bar(MainWindowState *st) {
     part2 += effort.empty() ? L("default", "varsay\xC4\xB1lan") : sanitize_output(effort);
     part2 += st->yolo ? " \xC2\xB7 YOLO" : " \xC2\xB7 Normal";
 
-    std::wstring w0 = utf8_to_utf16(sanitize_output(part0));
-    std::wstring w1 = utf8_to_utf16(part1);
-    std::wstring w2 = utf8_to_utf16(part2);
+    st->status_text0 = sanitize_output(part0);
+    st->status_text1 = part1;
+    st->status_text2 = part2;
+    std::wstring w0 = utf8_to_utf16(st->status_text0);
+    std::wstring w1 = utf8_to_utf16(st->status_text1);
+    std::wstring w2 = utf8_to_utf16(st->status_text2);
     SendMessageW(st->h_status, SB_SETTEXTW, 0, reinterpret_cast<LPARAM>(w0.c_str()));
     SendMessageW(st->h_status, SB_SETTEXTW, 1, reinterpret_cast<LPARAM>(w1.c_str()));
     SendMessageW(st->h_status, SB_SETTEXTW, 2, reinterpret_cast<LPARAM>(w2.c_str()));
+    // v1x-ux: metin degisince bolmeler yeniden olculur (sonraki WM_SIZE beklemeden).
+    if (st->hwnd != NULL) {
+        RECT rc;
+        if (GetClientRect(st->hwnd, &rc))
+            update_status_parts(st, (int)(rc.right - rc.left));
+    }
 }
 
 void update_status_parts(MainWindowState *st, int client_w) {
     if (st == nullptr || st->h_status == NULL)
         return;
-    const int p2_w = st->theme.sc(168);
-    const int p1_w = st->theme.sc(110);
-    int right0 = client_w - p1_w - p2_w;
-    if (right0 < st->theme.sc(120))
-        right0 = st->theme.sc(120);
-    int right1 = client_w - p2_w;
-    if (right1 < right0 + st->theme.sc(60))
-        right1 = right0 + st->theme.sc(60);
-    int parts[3] = {right0, right1, -1};
+    // v1x-ux: bolmeler sabit degil, metin olcumunden hesaplanir ("reasoning: ..."
+    // bolmesi dar pencerede kirpiliyordu). Hesap saf fonksiyonda (layout_widths.h).
+    const int pad = st->theme.sc(12);
+    const int want1 = measure_ctrl_text_px(st->h_status, utf8_to_utf16(st->status_text1)) + pad;
+    // Son bolme sag kenara uzanir; boyutlandirma tutamaci (SBARS_SIZEGRIP) ondan
+    // yer yer. XP VM'de "... · Normal" sondan kirpiliyordu: tutamac payi eklenir.
+    const int grip = GetSystemMetrics(SM_CXVSCROLL) + st->theme.sc(4);
+    const int want2 =
+        measure_ctrl_text_px(st->h_status, utf8_to_utf16(st->status_text2)) + pad + grip;
+    const StatusPartWidths widths = compute_status_part_widths(
+        client_w, st->theme.sc(120), want1, st->theme.sc(70), want2, st->theme.sc(120));
+    int parts[3] = {widths.p0, widths.p0 + widths.p1, -1};
     SendMessageW(st->h_status, SB_SETPARTS, 3, reinterpret_cast<LPARAM>(parts));
 }
 
@@ -650,7 +719,8 @@ std::vector<SuggestionEntry> make_suggestion_entries() {
         e.description = cmds[i].description;
         e.takes_arg = cmds[i].name == "/model" || cmds[i].name == "/provider" ||
                       cmds[i].name == "/effort" || cmds[i].name == "/cwd" ||
-                      cmds[i].name == "/yolo";
+                      cmds[i].name == "/yolo" || cmds[i].name == "/resume" ||
+                      cmds[i].name == "/devam";
         e.aliases = cmds[i].aliases;
         out.push_back(e);
     }
@@ -978,48 +1048,17 @@ size_t add_attachment_paths(MainWindowState *st, const std::vector<std::wstring>
     return added;
 }
 
-// Gönderim öncesi: her dosya güvenli okuyucudan geçer (reparse/hard link reddi,
-// ikili/NUL reddi) ve <dosya> blokları hazırlanır.
+// Gönderim öncesi okuma attach_read.cpp'dedir (TOCTOU reparse denetimi dahil);
+// bu sarmalayıcı yalnız durum listesinden yol/ad tasir.
 bool read_attachments(MainWindowState *st, std::vector<AttachContent> &out, std::string &err) {
-    out.clear();
-    err.clear();
-    size_t total = 0;
+    std::vector<AttachReadItem> items;
     for (size_t i = 0; i < st->attachments.size(); ++i) {
-        const std::wstring wpath = fs_wide_from_utf8(st->attachments[i].path_utf8);
-        if (wpath.empty()) {
-            err = std::string(L("invalid file path: ", "dosya yolu geçersiz: ")) +
-                  sanitize_output(st->attachments[i].name);
-            return false;
-        }
-        std::string raw;
-        std::string rerr;
-        bool too_large = false;
-        if (!fs_read_file_checked(wpath, kAttachFileMaxBytes, raw, rerr, &too_large)) {
-            err = st->attachments[i].name + ": " +
-                  sanitize_output(
-                      too_large ? std::string(L("256 KB limit exceeded", "256 KB sınırı aşıldı"))
-                                : rerr);
-            return false;
-        }
-        std::string text;
-        FsEncoding enc = FS_ENC_UTF8;
-        if (!fs_decode_text(raw, text, enc, rerr)) {
-            err = st->attachments[i].name + ": " + sanitize_output(rerr);
-            return false;
-        }
-        if (!attach_total_within_limit(total, text.size())) {
-            err = std::string(L("total attachments exceed the 1 MB limit (",
-                                "toplam ek 1 MB sınırı aşıldı (")) +
-                  sanitize_output(st->attachments[i].name) + ")";
-            return false;
-        }
-        total += text.size();
-        AttachContent c;
-        c.name = st->attachments[i].name;
-        c.text = text;
-        out.push_back(c);
+        AttachReadItem item;
+        item.path_utf8 = st->attachments[i].path_utf8;
+        item.name = st->attachments[i].name;
+        items.push_back(item);
     }
-    return true;
+    return read_attach_files(items, out, err);
 }
 
 void clear_attachments(MainWindowState *st) {
@@ -1122,11 +1161,11 @@ void refresh_skills_cache(MainWindowState *st) {
                          L("Windows XP SP3 compatibility and import audit",
                            "Windows XP SP3 uyumluluk ve import denetimi"),
                          L("system", "sistem"), "windows-xp"};
-        SkillEntry s2 = {"dosya-duzeni",
+        SkillEntry s2 = {L("file-organization", "dosya-duzeni"),
                          L("Safe file reading and atomic write guide",
                            "Güvenli dosya okuma ve atomik yazma rehberi"),
                          L("tool", "arac"), "dosya-duzeni"};
-        SkillEntry s3 = {"ozet-yaz",
+        SkillEntry s3 = {L("summary-writer", "ozet-yaz"),
                          L("Short technical report and change summary",
                            "Kısa teknik rapor ve değişiklik özeti"),
                          L("general", "genel"), "ozet-yaz"};
@@ -1324,7 +1363,18 @@ void layout_controls(MainWindowState *st) {
     const int bar_y = h - st_h - M - bar_h;
 
     const int lbl_model_w = st->theme.sc(34);
-    const int cmb_model_w = st->theme.sc(112);
+    const int cmb_model_min_w = st->theme.sc(112);
+    // v1x-ux: combo kutusu uzun model adlarini kirpmayacak kadar genisler;
+    // tavan, sagdaki sabit kontroller + klasor etiketi tabaninin biraktigi alandir
+    // (o sabitler asagida tanimli; onlarla ayni degerler toplanir).
+    const int cmb_rest_w = st->theme.sc(44) + st->theme.sc(6) + st->theme.sc(16) +
+                           st->theme.sc(2) + st->theme.sc(34) + st->theme.sc(8) +
+                           st->theme.sc(54) + st->theme.sc(2) + st->theme.sc(90) +
+                           st->theme.sc(6) + G + st->theme.sc(74) + st->theme.sc(24);
+    const int cmb_model_cap_w = right_w - lbl_model_w - st->theme.sc(2) -
+                                st->theme.sc(4) - cmb_rest_w;
+    const int cmb_model_w =
+        compute_combo_box_width(st->cmb_model_want_px, cmb_model_min_w, cmb_model_cap_w);
     const int btn_refresh_w = st->theme.sc(44);
     const int chk_box_w = st->theme.sc(16);
     const int lbl_yolo_w = st->theme.sc(34);
@@ -2984,6 +3034,7 @@ LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
                 }
                 SetWindowTextW(st->h_cmb_model,
                                utf8_to_utf16(st->target.cfg.model).c_str());
+                apply_model_combo_widths(st, unique);
                 populate_effort_combo(st);
                 st->model.add_notice(std::string(L("Model list: ", "Model listesi: ")) +
                                      std::to_string(static_cast<unsigned long long>(unique.size())) +
@@ -3115,7 +3166,10 @@ int run_gui_ex(bool preview_mode) {
     wc.style = CS_HREDRAW | CS_VREDRAW;
     wc.lpfnWndProc = main_wnd_proc;
     wc.hInstance = hinst;
-    wc.hIcon = LoadIconW(NULL, reinterpret_cast<LPCWSTR>(IDI_APPLICATION));
+    // v0.1.1: uygulama ikonu (src/rasat.rc 1 ICON). Kaynak yoksa standart ikon.
+    wc.hIcon = LoadIconW(hinst, MAKEINTRESOURCEW(1));
+    if (wc.hIcon == NULL)
+        wc.hIcon = LoadIconW(NULL, reinterpret_cast<LPCWSTR>(IDI_APPLICATION));
     wc.hCursor = LoadCursorW(NULL, reinterpret_cast<LPCWSTR>(IDC_ARROW));
     wc.hbrBackground = NULL; // WM_ERASEBKGND tema fircasiyla boyar
     wc.lpszClassName = kMainClassW;

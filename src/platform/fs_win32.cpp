@@ -686,14 +686,40 @@ bool fs_resolve_home(const std::string &explicit_home, std::string &home_out,
     }
 
     if (chosen.empty()) {
-        home_out = exe_dir();
-        if (home_out.empty()) {
+        // R27-U9: exe-yani varsayilan da ayni dogrulamadan gecer (UNC exe klasoru
+        // sessizce ev sayilmaz).
+        chosen = exe_dir();
+        if (chosen.empty()) {
             error = L("home folder could not be determined (exe path could not be obtained)", "ev klasoru belirlenemedi (exe yolu alinamadi)");
             return false;
         }
-        return true;
     }
+    return fs_validate_home_candidate(chosen, home_out, error);
+}
 
+bool fs_validate_home_candidate(const std::string &candidate_utf8, std::string &home_out,
+                                std::string &error) {
+    home_out.clear();
+    error.clear();
+    std::string chosen = candidate_utf8;
+    size_t b = 0;
+    size_t e = chosen.size();
+    while (b < e && (chosen[b] == ' ' || chosen[b] == '\t'))
+        ++b;
+    while (e > b && (chosen[e - 1] == ' ' || chosen[e - 1] == '\t'))
+        --e;
+    chosen = chosen.substr(b, e - b);
+    if (chosen.empty()) {
+        error = L("home folder could not be determined", "ev klasoru belirlenemedi");
+        return false;
+    }
+    // R27-U9: belgeli "UNC reddedilir" kurali her kaynak icin gecerli (exe-yani dahil).
+    if (chosen.size() >= 2 && (chosen[0] == '\\' || chosen[0] == '/') &&
+        (chosen[1] == '\\' || chosen[1] == '/')) {
+        error = L("home folder must not be a UNC/network share or device-namespace path (\\\\server\\share, \\\\?\\, \\\\.\\) is rejected; copy Rasat to a local drive or pass --home with a local path",
+                  "ev klasoru UNC/ag paylasimi ya da aygit ad alani yolu olamaz (\\\\server\\pay, \\\\?\\, \\\\.\\) reddedilir; Rasat'i yerel surucuye kopyalayin ya da --home ile yerel yol verin");
+        return false;
+    }
     // Mutlak surucu yolu on kosulu (RASAT_HOME/--home cwd'ye gore cozulmez):
     // aksi halde goreli bir deger calisma klasorune bagli olarak durum dosyalarini
     // baska yere tasirdi.

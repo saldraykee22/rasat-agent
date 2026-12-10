@@ -416,7 +416,7 @@ void SidebarWidgets::populate_preview_sessions() {
 
     SessionSummary s2;
     s2.id = "preview-02";
-    s2.title = "XP SP3 import denetimi";
+    s2.title = L("XP SP3 import audit", "XP SP3 import denetimi");
     s2.modified_unix = 1796510000ULL;
     s2.message_count = 14;
     fake.push_back(s2);

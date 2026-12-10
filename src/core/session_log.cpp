@@ -3,6 +3,7 @@
 // (bellek yetersizliği bool dönüşüyle bildirilir; cJSON NULL dönerse hata metni üretilir).
 #include "core/session_log.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <set>
@@ -92,6 +93,34 @@ bool json_timestamp(const cJSON *root, double &ts_out) {
 
 bool non_empty_string(const cJSON *it) {
     return cJSON_IsString(it) && it->valuestring != 0 && it->valuestring[0] != '\0';
+}
+
+// R27-U6: nesne ağacında (iç içe dahil) yinelenen anahtar var mı? cJSON hepsini
+// bağlı listede tutar; son-kazanır ayrıştırıcılar (Python/API) ilk değeri yutar.
+// Yükleyici tek başına fail-closed olmalı: çağıran zinciri bu denetimi atlayamaz.
+bool object_has_duplicate_keys(const cJSON *node) {
+    if (node == 0)
+        return false;
+    if (cJSON_IsObject(node)) {
+        std::vector<const char *> keys;
+        for (const cJSON *it = node->child; it != 0; it = it->next) {
+            if (it->string != 0)
+                keys.push_back(it->string);
+        }
+        if (keys.size() > 1) {
+            std::sort(keys.begin(), keys.end(),
+                      [](const char *a, const char *b) { return std::strcmp(a, b) < 0; });
+            for (size_t i = 1; i < keys.size(); ++i) {
+                if (std::strcmp(keys[i - 1], keys[i]) == 0)
+                    return true;
+            }
+        }
+    }
+    for (const cJSON *it = node->child; it != 0; it = it->next) {
+        if (object_has_duplicate_keys(it))
+            return true;
+    }
+    return false;
 }
 
 // Satırı (sonunda '\n' olmadan) serileştirir; satır sonu kaçmamışsa hata.
@@ -447,6 +476,15 @@ SessionLoad load_session_text(const std::string &text_utf8) {
         have_seq = true;
         prev_seq = seq;
 
+        // R27-U6: yinelenen anahtar taşıyan satır (iç içe dahil) atlanır;
+        // seq takibi yukarıda korunduğu için ekleme seq'i sürekliliğini yitirmez.
+        if (object_has_duplicate_keys(root)) {
+            cJSON_Delete(root);
+            ++out.skipped;
+            add_warning(out, line_no, "satır yinelenen JSON anahtarı taşıyor, atlandı");
+            continue;
+        }
+
         if (t == "meta" || t == "event") {
             cJSON_Delete(root);
             continue;
@@ -466,11 +504,17 @@ SessionLoad load_session_text(const std::string &text_utf8) {
             continue;
         }
         const std::string uid(ju->valuestring);
-        if (!non_empty_string(cJSON_GetObjectItemCaseSensitive(root, "role"))) {
-            cJSON_Delete(root);
-            ++out.skipped;
-            add_warning(out, line_no, "msg satırında \"role\" yok, satır atlandı");
-            continue;
+        // R27-U6: rol whitelist'i yükleyicinin kendisinde (system/developer dahil).
+        {
+            const cJSON *jr = cJSON_GetObjectItemCaseSensitive(root, "role");
+            const std::string role = non_empty_string(jr) ? std::string(jr->valuestring) : std::string();
+            if (role != "user" && role != "assistant" && role != "tool") {
+                cJSON_Delete(root);
+                ++out.skipped;
+                add_warning(out, line_no,
+                            "msg satırında rol user/assistant/tool değil, satır atlandı");
+                continue;
+            }
         }
         // Redaksiyon hatası yer tutucusu (redact.cpp kRedactionErrorLine) geçmişe
         // sistem mesajı olarak geri yüklenmez.

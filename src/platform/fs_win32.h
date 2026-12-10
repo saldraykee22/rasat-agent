@@ -41,6 +41,13 @@ bool fs_resolve_path(const std::string &cwd_utf8, const std::string &user_path_u
 //  - Basarisizsa false + error; cagiran fail-closed davranmalidir.
 bool fs_resolve_home(const std::string &explicit_home, std::string &home_out, std::string &error);
 
+// R27-U9: tek ev adayi dogrulamasi (fs_resolve_home'in tum kaynaklari — --home,
+// RASAT_HOME ve exe-yani varsayilan — buradan gecer). Aday mutlak yerel surucu
+// yolu olmali; UNC/ag ve \\?\ \\.\ ad alani yollari ayrica, anlasilir hatayla
+// reddedilir. Basarida home_out mutlak, sonda ayirici YOK (surucu koku haric).
+bool fs_validate_home_candidate(const std::string &candidate_utf8, std::string &home_out,
+                                std::string &error);
+
 // Kanonik yol kimligi: GetFullPathNameW + GetLongPathNameW (8.3 acilimi) +
 // Unicode buyuk harf (LCMapStringW; Turkce dahil). Once-oku kaydinin anahtari.
 bool fs_canonical_path(const std::wstring &abs_path, std::wstring &canonical, std::string &error);

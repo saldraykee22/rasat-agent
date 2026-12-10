@@ -549,6 +549,10 @@ bool ensure_dir_component_w(const std::wstring &abs_path, const void *security_a
 struct SessionFile::Impl {
     HANDLE handle = INVALID_HANDLE_VALUE;
     unsigned long long size = 0;
+    // R27-U5: dosya yarim kuyrukla bitti ('\n' yok). Kuyruk acilista KAPATILMAZ:
+    // dup/dogrulama reddi boyunca dosyaya hicbir bayt yazilamaz. '\n' ilk
+    // append_line'da, yeni satirin onune eklenir.
+    bool tail_open = false;
 };
 
 SessionFile::SessionFile() : impl_(0) {}
@@ -571,6 +575,7 @@ void SessionFile::close() {
     if (impl_ != 0) {
         impl_->handle = INVALID_HANDLE_VALUE;
         impl_->size = 0;
+        impl_->tail_open = false;
     }
 }
 
@@ -675,8 +680,10 @@ bool SessionFile::open(const std::string &base_dir_utf8, const std::string &abs_
     impl_->handle = h;
     impl_->size = ((unsigned long long)info.nFileSizeHigh << 32) | info.nFileSizeLow;
 
-    // Yarım kuyruk: dosya '\n' ile bitmiyorsa önce satırı kapat (yeni satır bozuk
-    // satıra yapışmasın). Yükleyici o kapanmış bozuk satırı WARN ile atlar.
+    // R27-U5: yarım kuyruk açılışta DİSKTE kapatılmaz (dosyaya hiçbir bayt
+    // yazılmaz; çağıranın dup/doğrulama reddi dosyayı değiştirmez). Yalnız
+    // bayrak işaretlenir; '\n', ilk append_line'da yeni satırın önüne eklenir.
+    impl_->tail_open = false;
     if (impl_->size > 0) {
         char last = 0;
         DWORD got = 0;
@@ -685,15 +692,8 @@ bool SessionFile::open(const std::string &base_dir_utf8, const std::string &abs_
             close();
             return false;
         }
-        if (last != '\n') {
-            unsigned long long written = 0;
-            if (!write_and_flush(h, std::string(1, '\n'), written, error)) {
-                impl_->size += written;
-                close();
-                return false;
-            }
-            impl_->size += written;
-        }
+        if (last != '\n')
+            impl_->tail_open = true;
     }
     if (!seek_to(h, impl_->size)) {
         error = sys_error("dosya sonuna konumlanılamadı", GetLastError());
@@ -727,7 +727,10 @@ bool SessionFile::append_line(const std::string &line_utf8, std::string &error) 
         error = "satır 8 MiB sınırını aşıyor (yazılmadı)";
         return false;
     }
-    std::string bytes = line_utf8;
+    std::string bytes;
+    if (impl_->tail_open)
+        bytes.push_back('\n'); // R27-U5: ertelenen yarım-kuyruk kapatması
+    bytes += line_utf8;
     bytes.push_back('\n');
     if (impl_->size + (unsigned long long)bytes.size() > kSessionMaxFileBytes) {
         error = "oturum dosyası 64 MiB sınırını aşıyor (satır yazılmadı)";
@@ -736,6 +739,8 @@ bool SessionFile::append_line(const std::string &line_utf8, std::string &error) 
     unsigned long long written = 0;
     const bool ok = write_and_flush(impl_->handle, bytes, written, error);
     impl_->size += written;
+    if (impl_->tail_open && written >= 1)
+        impl_->tail_open = false;
     return ok;
 }
 

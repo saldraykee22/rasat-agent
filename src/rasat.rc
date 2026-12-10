@@ -3,17 +3,23 @@
  * Ne ekler: yalnizca .rsrc bolumu (kaynak). PE import tablosu DEGISMEZ;
  * tools/audit_imports.sh her derlemede bunu zorunlu denetler.
  *
- * Surum kaynagi: src/app/app_common.cpp kAppVersion = "0.1.0-beta".
- * Buradaki FileVersion/ProductVersion onun 4 parcali karsiligidir (0.1.0.0);
+ * Surum kaynagi: src/app/app_common.cpp kAppVersion = "0.1.1-beta".
+ * Buradaki FileVersion/ProductVersion onun 4 parcali karsiligidir (0.1.1.0);
  * tests/test_version.sh bu iki degeri birlikte dogrular. Elle ayirma.
  *
  * Sayisal sabitler bilerek kullanildi (windows.h/winver.h preprocess bagimliligi
  * olmasin): FILEOS 0x00040004 = VOS_NT_WINDOWS32, FILETYPE 1 = VFT_APP,
  * FILESUBTYPE 0 = VFT2_UNKNOWN.
+ *
+ * Uygulama ikonu (v0.1.1): 1 ICON = src/rasat.ico (16/32/48 px, 32 bit BMP
+ * girdileri; XP PNG sikistirmali ikon girdisini okuyamaz). Explorer en kucuk
+ * kimlikli ikonu kullanir; pencere sinifi da ayni kimligi yukler.
  */
+1 ICON "src/rasat.ico"
+
 1 VERSIONINFO
-FILEVERSION     0,1,0,0
-PRODUCTVERSION  0,1,0,0
+FILEVERSION     0,1,1,0
+PRODUCTVERSION  0,1,1,0
 FILEFLAGSMASK   0x3fL
 FILEFLAGS       0x0L
 FILEOS          0x00040004L
@@ -26,12 +32,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "Rasat"
             VALUE "FileDescription",  "Rasat Agent"
-            VALUE "FileVersion",      "0.1.0.0"
+            VALUE "FileVersion",      "0.1.1.0"
             VALUE "InternalName",     "rasat"
             VALUE "LegalCopyright",   "MIT"
             VALUE "OriginalFilename", "rasat.exe"
             VALUE "ProductName",      "Rasat Agent"
-            VALUE "ProductVersion",   "0.1.0.0"
+            VALUE "ProductVersion",   "0.1.1.0"
         END
     END
     BLOCK "VarFileInfo"

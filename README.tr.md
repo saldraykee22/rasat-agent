@@ -3,11 +3,15 @@
 </p>
 
 <p align="center">
+  <img src="docs/img/logo.png" alt="Rasat Agent logosu" width="80">
+</p>
+
+<p align="center">
   <a href="README.md">English</a> · <b>Türkçe</b>
 </p>
 
 <p align="center">
-  <img alt="Sürüm 0.1.0 beta" src="https://img.shields.io/badge/s%C3%BCr%C3%BCm-0.1.0--beta-e8b662">
+  <img alt="Sürüm 0.1.1 beta" src="https://img.shields.io/badge/s%C3%BCr%C3%BCm-0.1.1--beta-e8b662">
   <img alt="Windows XP SP3 ve sonrası" src="https://img.shields.io/badge/Windows-XP%20SP3%2B-1f3a68">
   <img alt="Tek 1,5 MB dosya" src="https://img.shields.io/badge/boyut-1%2C5%20MB-2d6a4f">
   <img alt="Bağımlılık yok" src="https://img.shields.io/badge/ba%C4%9F%C4%B1ml%C4%B1l%C4%B1k-yok-2d6a4f">
@@ -25,7 +29,7 @@ konuşur, kendi TLS yığınını taşır ve hafıza, beceri ve oturumları Nous
 **Hermes Agent** dosya biçimlerinde saklar; mevcut bir Hermes ev klasörü doğrudan
 kullanılabilir.
 
-> **Durum:** `v0.1.0-beta`. Arayüz **Türkçe ve İngilizce**; varsayılan olarak Windows'un
+> **Durum:** `v0.1.1-beta`. Arayüz **Türkçe ve İngilizce**; varsayılan olarak Windows'un
 > görüntüleme dilini izler. Bkz. [Bilinen sınırlar](#bilinen-sınırlar).
 
 ## İçindekiler
@@ -64,12 +68,12 @@ kullanılabilir.
 
 ## İndirme ve doğrulama
 
-[Releases](../../releases) sayfasından `rasat-v0.1.0-beta-win32.zip` ve
+[Releases](../../releases) sayfasından `rasat-v0.1.1-beta-win32.zip` ve
 `SHA256SUMS.txt` dosyalarını indirin. Hem arşivi hem exe'yi Windows'la gelen araçla
 doğrulayın:
 
 ```bat
-certutil -hashfile rasat-v0.1.0-beta-win32.zip SHA256
+certutil -hashfile rasat-v0.1.1-beta-win32.zip SHA256
 certutil -hashfile rasat.exe SHA256
 ```
 
@@ -138,6 +142,7 @@ Pencerede `/` yazınca öneriler çıkar; `Tab` ya da `Enter` tamamlar.
 | `/hafıza` (`/memory`) | Hafıza kullanımı ve önizleme |
 | `/yolo on\|off\|status` | Onay modu |
 | `/cwd [yol]` | Araçların çalıştığı klasörü gösterir ya da ayarlar |
+| `/devam [n\|kimlik]` (`/resume`) | Eski oturumu yeniden açar (konsol); argümansız kayıtlı oturumları listeler |
 | `/test` | Model bağlantısını sınar |
 | `/çıkış` (`/exit`) | Çıkar (yalnız konsol) |
 
@@ -238,14 +243,15 @@ değişiklikler asla ezilmez. Beceri başına SHA256 özetli liste:
 
 ## Bilinen sınırlar
 
-- Aynı anda tek sohbet. Eski oturumlar pencerenin oturum listesinden yeniden açılabilir;
-  konsolda henüz `/resume` yok.
+- Aynı anda tek sohbet. Eski oturumlar pencerenin oturum listesinden ya da konsolda
+  `/devam` (`/resume`) ile yeniden açılabilir.
 - Yalnız API anahtarıyla kimlik doğrulama: OAuth girişi, MCP sunucusu ve otomatik
   güncelleme yok.
 - YOLO güvenlik ağı bir engel listesidir, yalıtım değildir.
-- `read_file` ve `list_dir` hiçbir modda onay istemez ve çalışma klasörü dışını da
-  okuyabilir. Ajanın görmemesi gereken sırların bulunduğu makinede ona güvenilmeyen
-  içerik işletmeyin.
+- `read_file` ve `list_dir` (YOLO dışında) yalnız hassas adlarda (`.env*`, anahtarlar,
+  `credentials*`, `secrets*`, Rasat'ın `config.yaml` ve oturumları) ve çalışma klasörü
+  dışındaki yollarda onay ister; çalışma klasörü içindeki diğer okumalar sorusuzdur.
+  Denetim yolları metin olarak karşılaştırır, junction çözmez.
 - Windows 2000 desteği deneyseldir, haber verilmeden bozulabilir.
 
 ## Kaynaktan derleme

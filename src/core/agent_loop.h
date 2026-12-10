@@ -14,8 +14,8 @@
 
 namespace rasat {
 
-// Kullanıcının onay cevabı: bu çağrıya evet / bu oturumda aynı araca (terminalde aynı
-// komut kuralına) evet / hayır.
+// Kullanıcının onay cevabı: bu çağrıya evet / bu oturumda AYNI ANAHTARA (terminalde
+// birebir komut, write/read'de yol, memory'de işlem özeti) evet / hayır.
 enum class ApprovalAnswer { Yes, Session, No };
 
 // Arayüz geri çağrıları. Hepsi isteğe bağlıdır (boş std::function = yok say),

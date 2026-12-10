@@ -16,6 +16,7 @@
 #include "core/agent_loop.h"
 #include "core/chat_transport.h"
 #include "platform/fs_win32.h"
+#include "platform/winenv.h"
 #include "tools/memory_tool.h"
 #include "tools/registry.h"
 
@@ -274,6 +275,7 @@ struct UiLog {
     std::vector<std::string> approval_summaries;
     std::vector<std::string> approval_reasons;
     rasat::ApprovalAnswer answer = rasat::ApprovalAnswer::No;
+    bool ask_enabled = true; // false: ask_approval geri çağrısı hiç kurulmaz (R27-U8)
     // arac baslarken/bitince cagrilir (iptal senaryosu icin).
     std::function<void(const std::string &, const std::string &)> on_tool_start_hook;
     std::function<void(const std::string &, const std::string &)> on_tool_end_hook;
@@ -294,14 +296,16 @@ struct UiLog {
             if (self->on_tool_end_hook)
                 self->on_tool_end_hook(name, result);
         };
-        u.ask_approval = [self](const std::string &tool, const std::string &summary,
-                                const std::string &reason) {
-            ++self->approval_calls;
-            self->approval_tools.push_back(tool);
-            self->approval_summaries.push_back(summary);
-            self->approval_reasons.push_back(reason);
-            return self->answer;
-        };
+        if (self->ask_enabled) {
+            u.ask_approval = [self](const std::string &tool, const std::string &summary,
+                                    const std::string &reason) {
+                ++self->approval_calls;
+                self->approval_tools.push_back(tool);
+                self->approval_summaries.push_back(summary);
+                self->approval_reasons.push_back(reason);
+                return self->answer;
+            };
+        }
         return u;
     }
 
@@ -1411,6 +1415,339 @@ static void test_history_callback() {
         CHECK_STR(list_field(h.session->messages_json(), 2, "content"), "Merhaba, dünya!");
 }
 
+// R27-U8: kapı sınırında fail-open artığı yok. Argüman okunamazsa sormadan
+// çalıştırmak yerine reddet; bilinmeyen ApprovalAnswer değeri reddet sayılır;
+// geri çağrı yoksa fail-closed reddet.
+static void test_gate_fail_closed() {
+    g_cancel = 0;
+    rasat::memory_tool_set_home(g_ctx.cwd_utf8);
+    rasat::memory_tool_init_session();
+    { // write_file: content alanı yok -> kapı fail-closed reddeder, araç çalışmaz.
+        Harness h;
+        h.log.answer = rasat::ApprovalAnswer::Yes; // sorulsa bile onay verilecek
+        FakeResponse r1;
+        r1.body = sse_tool_call("call_u8_w1", "write_file", "{\"path\":\"u8_yazilamaz.txt\"}");
+        h.ft.responses.push_back(r1);
+        FakeResponse r2;
+        r2.body = fx("text_done.sse");
+        h.ft.responses.push_back(r2);
+        rasat::AgentSession &s = h.start();
+        CHECK(s.run_turn("yaz").status == rasat::TurnStatus::Done);
+        CHECK(h.log.approval_calls == 0); // okunamaz argümanla soru sorulmaz
+        CHECK(h.log.tool_starts.empty()); // araç hiç çalışmadı
+        CHECK(!file_exists("u8_yazilamaz.txt"));
+        CHECK_CONTAINS(list_field(s.messages_json(), 3, "content"), "geçersiz");
+        check_history(s.messages_json());
+    }
+    { // write_file: path string değil -> aynı fail-closed red.
+        Harness h;
+        h.log.answer = rasat::ApprovalAnswer::Yes;
+        FakeResponse r1;
+        r1.body = sse_tool_call("call_u8_w2", "write_file",
+                                "{\"path\":123,\"content\":\"x\"}");
+        h.ft.responses.push_back(r1);
+        FakeResponse r2;
+        r2.body = fx("text_done.sse");
+        h.ft.responses.push_back(r2);
+        rasat::AgentSession &s = h.start();
+        CHECK(s.run_turn("yaz").status == rasat::TurnStatus::Done);
+        CHECK(h.log.tool_starts.empty());
+        check_history(s.messages_json());
+    }
+    { // Bilinmeyen ApprovalAnswer (write_file) -> reddet, dosyayı yazma.
+        Harness h;
+        h.log.answer = static_cast<rasat::ApprovalAnswer>(99);
+        FakeResponse r1;
+        r1.body = replace_all(fx("write_file_call.sse"), "@@FILE@@", "u8_bilinmeyen.txt");
+        h.ft.responses.push_back(r1);
+        FakeResponse r2;
+        r2.body = fx("text_done.sse");
+        h.ft.responses.push_back(r2);
+        rasat::AgentSession &s = h.start();
+        CHECK(s.run_turn("yaz").status == rasat::TurnStatus::Done);
+        CHECK(h.log.approval_calls == 1);
+        CHECK(h.log.tool_starts.empty());
+        CHECK(!file_exists("u8_bilinmeyen.txt"));
+        CHECK_CONTAINS(list_field(s.messages_json(), 3, "content"), "denied by user");
+    }
+    { // Bilinmeyen ApprovalAnswer (terminal) -> reddet, komutu çalıştırma.
+        Harness h;
+        h.log.answer = static_cast<rasat::ApprovalAnswer>(99);
+        write_raw("u8_sil.txt", "dur");
+        FakeResponse r1;
+        r1.body = replace_all(fx("terminal_del.sse"), "@@FILE@@", "u8_sil.txt");
+        h.ft.responses.push_back(r1);
+        FakeResponse r2;
+        r2.body = fx("text_done.sse");
+        h.ft.responses.push_back(r2);
+        rasat::AgentSession &s = h.start();
+        CHECK(s.run_turn("sil").status == rasat::TurnStatus::Done);
+        CHECK(h.log.approval_calls == 1);
+        CHECK(h.log.tool_starts.empty());
+        CHECK(file_exists("u8_sil.txt"));
+    }
+    { // Bilinmeyen ApprovalAnswer (memory) -> reddet, kalıcı hafızaya yazma.
+        Harness h;
+        h.log.answer = static_cast<rasat::ApprovalAnswer>(99);
+        FakeResponse r1;
+        r1.body = sse_tool_call(
+            "call_u8_m1", "memory",
+            "{\"target\":\"memory\",\"operations\":[{\"action\":\"add\",\"content\":\"U8_BILINMEYEN_NOT\"}]}");
+        h.ft.responses.push_back(r1);
+        FakeResponse r2;
+        r2.body = fx("text_done.sse");
+        h.ft.responses.push_back(r2);
+        rasat::AgentSession &s = h.start();
+        CHECK(s.run_turn("hatirla").status == rasat::TurnStatus::Done);
+        CHECK(h.log.approval_calls == 1);
+        CHECK(h.log.tool_starts.empty());
+        CHECK(read_raw("memories\\MEMORY.md").find("U8_BILINMEYEN_NOT") == std::string::npos);
+    }
+    { // Geri çağrı yok (ask_approval boş) -> fail-closed: sorulmadan çalıştırılmaz.
+        Harness h;
+        h.log.ask_enabled = false;
+        FakeResponse r1;
+        r1.body = replace_all(fx("write_file_call.sse"), "@@FILE@@", "u8_callbacksiz.txt");
+        h.ft.responses.push_back(r1);
+        FakeResponse r2;
+        r2.body = fx("text_done.sse");
+        h.ft.responses.push_back(r2);
+        rasat::AgentSession &s = h.start();
+        CHECK(s.run_turn("yaz").status == rasat::TurnStatus::Done);
+        CHECK(h.log.approval_calls == 0);
+        CHECK(h.log.tool_starts.empty());
+        CHECK(!file_exists("u8_callbacksiz.txt"));
+    }
+}
+
+static std::string read_args_json(const std::string &path_utf8) {
+    cJSON *a = cJSON_CreateString(path_utf8.c_str());
+    char *esc = cJSON_PrintUnformatted(a);
+    const std::string q = esc != 0 ? std::string(esc) : std::string("\"\"");
+    if (esc != 0)
+        cJSON_free(esc);
+    cJSON_Delete(a);
+    return "{\"path\":" + q + "}";
+}
+
+static bool ensure_dir_tree_w(const std::wstring &dir) {
+    size_t start = 0;
+    if (dir.size() >= 2 && dir[1] == L':')
+        start = 2;
+    for (size_t i = start; i <= dir.size(); ++i) {
+        if (i == dir.size() || dir[i] == L'\\' || dir[i] == L'/') {
+            if (i > start)
+                CreateDirectoryW(dir.substr(0, i).c_str(), NULL);
+        }
+    }
+    const DWORD attr = GetFileAttributesW(dir.c_str());
+    return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
+static void queue_tool_turn(Harness &h, const std::string &id, const std::string &tool,
+                            const std::string &args) {
+    FakeResponse r;
+    r.body = sse_tool_call(id, tool, args);
+    h.ft.responses.push_back(r);
+    FakeResponse d;
+    d.body = fx("text_done.sse");
+    h.ft.responses.push_back(d);
+}
+
+// R27-O3: read_file/list_dir hassas dosya + cwd-dışı okumalarda onay kapısından
+// geçer (Normal ve bilinmeyen modda dahil); YOLO bugünkü gibi sormaz; geri
+// çağrı yoksa fail-closed; "oturum boyunca" yalnız aynı yola geçerli.
+// Geçici ağaç worktree build\ altında (exe klasörü = build\verify).
+static void test_read_gate() {
+    g_cancel = 0;
+    const std::wstring root_w = rasat::wide_from_utf8(rasat::exe_dir()) + L"\\o3_tmp_" +
+                                std::to_wstring((unsigned long long)GetCurrentProcessId()) +
+                                L"_" + std::to_wstring((unsigned long long)GetTickCount());
+    const std::wstring cwd_w = root_w + L"\\cwd";
+    const std::wstring home_w = root_w + L"\\home";
+    const std::wstring outside_w = root_w + L"\\outside";
+    CHECK(ensure_dir_tree_w(cwd_w + L"\\alt"));
+    CHECK(ensure_dir_tree_w(home_w + L"\\sessions"));
+    CHECK(ensure_dir_tree_w(outside_w));
+    CHECK(write_raw_w(cwd_w + L"\\normal.txt", "icindelik"));
+    CHECK(write_raw_w(cwd_w + L"\\.env", "O3_CWD_ENV_SIR"));
+    CHECK(write_raw_w(cwd_w + L"\\credentials.json", "O3_CRED_SIR"));
+    CHECK(write_raw_w(cwd_w + L"\\alt\\not.txt", "alt999"));
+    CHECK(write_raw_w(home_w + L"\\.env", "O3_HOME_ENV_SIR"));
+    CHECK(write_raw_w(home_w + L"\\config.yaml", "O3_CFG_SIR"));
+    CHECK(write_raw_w(home_w + L"\\ca.pem", "O3_PEM_SIR"));
+    CHECK(write_raw_w(home_w + L"\\sessions\\abc.jsonl", "O3_SESS_SIR"));
+    CHECK(write_raw_w(outside_w + L"\\dis.txt", "O3_DIS_ICERIK"));
+    const std::string cwd_u8 = rasat::fs_utf8_from_wide(cwd_w);
+    const std::string home_u8 = rasat::fs_utf8_from_wide(home_w);
+    rasat::memory_tool_set_home(home_u8);
+
+    { // cwd içi sıradan okuma: sorusuz.
+        Harness h;
+        h.cfg.tool_ctx.cwd_utf8 = cwd_u8;
+        h.log.answer = rasat::ApprovalAnswer::No;
+        queue_tool_turn(h, "o3_n1", "read_file", read_args_json("normal.txt"));
+        rasat::AgentSession &s = h.start();
+        CHECK(s.run_turn("oku").status == rasat::TurnStatus::Done);
+        CHECK(h.log.approval_calls == 0);
+        CHECK(h.log.tool_starts.size() == 1);
+        CHECK_CONTAINS(list_field(s.messages_json(), 3, "content"), "icindelik");
+    }
+    { // cwd içi hassas (.env): Normal'da sorulur, red okumaz.
+        Harness h;
+        h.cfg.tool_ctx.cwd_utf8 = cwd_u8;
+        h.log.answer = rasat::ApprovalAnswer::No;
+        queue_tool_turn(h, "o3_s1", "read_file", read_args_json(".env"));
+        rasat::AgentSession &s = h.start();
+        CHECK(s.run_turn("oku").status == rasat::TurnStatus::Done);
+        CHECK(h.log.approval_calls == 1);
+        if (h.log.approval_tools.size() == 1)
+            CHECK_STR(h.log.approval_tools[0], "read_file");
+        CHECK(h.log.tool_starts.empty());
+        CHECK(s.messages_json().find("O3_CWD_ENV_SIR") == std::string::npos);
+        CHECK_CONTAINS(list_field(s.messages_json(), 3, "content"), "denied by user");
+    }
+    { // cwd içi hassas (.env): onay verilirse okunur.
+        Harness h;
+        h.cfg.tool_ctx.cwd_utf8 = cwd_u8;
+        h.log.answer = rasat::ApprovalAnswer::Yes;
+        queue_tool_turn(h, "o3_s2", "read_file", read_args_json(".env"));
+        rasat::AgentSession &s = h.start();
+        CHECK(s.run_turn("oku").status == rasat::TurnStatus::Done);
+        CHECK(h.log.approval_calls == 1);
+        CHECK_CONTAINS(s.messages_json(), "O3_CWD_ENV_SIR");
+    }
+    { // credentials* genel hassasi: cwd icinde de sorulur.
+        Harness h;
+        h.cfg.tool_ctx.cwd_utf8 = cwd_u8;
+        h.log.answer = rasat::ApprovalAnswer::No;
+        queue_tool_turn(h, "o3_s3", "read_file", read_args_json("credentials.json"));
+        rasat::AgentSession &s = h.start();
+        CHECK(s.run_turn("oku").status == rasat::TurnStatus::Done);
+        CHECK(h.log.approval_calls == 1);
+        CHECK(h.log.tool_starts.empty());
+    }
+    { // cwd disi goreli okuma: sorulur.
+        Harness h;
+        h.cfg.tool_ctx.cwd_utf8 = cwd_u8;
+        h.log.answer = rasat::ApprovalAnswer::No;
+        queue_tool_turn(h, "o3_o1", "read_file", read_args_json("../outside/dis.txt"));
+        rasat::AgentSession &s = h.start();
+        CHECK(s.run_turn("oku").status == rasat::TurnStatus::Done);
+        CHECK(h.log.approval_calls == 1);
+        CHECK(h.log.tool_starts.empty());
+        CHECK(s.messages_json().find("O3_DIS_ICERIK") == std::string::npos);
+    }
+    { // Ev .env mutlak yol (cwd disi + hassas): sorulur, onayla okunur.
+        Harness h;
+        h.cfg.tool_ctx.cwd_utf8 = cwd_u8;
+        h.log.answer = rasat::ApprovalAnswer::Yes;
+        queue_tool_turn(h, "o3_h1", "read_file", read_args_json(home_u8 + "\\.env"));
+        rasat::AgentSession &s = h.start();
+        CHECK(s.run_turn("oku").status == rasat::TurnStatus::Done);
+        CHECK(h.log.approval_calls == 1);
+        CHECK_CONTAINS(s.messages_json(), "O3_HOME_ENV_SIR");
+    }
+    { // cwd == ev: ev config.yaml ve sessions\ cwd icinde olsa da hassas sorulur.
+        Harness h;
+        h.cfg.tool_ctx.cwd_utf8 = home_u8;
+        h.log.answer = rasat::ApprovalAnswer::No;
+        queue_tool_turn(h, "o3_h2", "read_file", read_args_json("config.yaml"));
+        queue_tool_turn(h, "o3_h3", "read_file", read_args_json("sessions\\abc.jsonl"));
+        queue_tool_turn(h, "o3_h4", "read_file", read_args_json("ca.pem"));
+        rasat::AgentSession &s = h.start();
+        CHECK(s.run_turn("oku1").status == rasat::TurnStatus::Done);
+        CHECK(s.run_turn("oku2").status == rasat::TurnStatus::Done);
+        CHECK(s.run_turn("oku3").status == rasat::TurnStatus::Done);
+        CHECK(h.log.approval_calls == 3);
+        CHECK(h.log.tool_starts.empty());
+        CHECK(s.messages_json().find("O3_CFG_SIR") == std::string::npos);
+        CHECK(s.messages_json().find("O3_SESS_SIR") == std::string::npos);
+        CHECK(s.messages_json().find("O3_PEM_SIR") == std::string::npos);
+    }
+    { // "oturum boyunca" yol bazli: ayni yol sorulmaz, baska hassas yol sorulur.
+        Harness h;
+        h.cfg.tool_ctx.cwd_utf8 = cwd_u8;
+        h.log.answer = rasat::ApprovalAnswer::Session;
+        queue_tool_turn(h, "o3_k1", "read_file", read_args_json(".env"));
+        queue_tool_turn(h, "o3_k2", "read_file", read_args_json("./.env"));
+        queue_tool_turn(h, "o3_k3", "read_file", read_args_json("../home/config.yaml"));
+        queue_tool_turn(h, "o3_k4", "read_file", read_args_json("../outside/dis.txt"));
+        rasat::AgentSession &s = h.start();
+        CHECK(s.run_turn("bir").status == rasat::TurnStatus::Done);
+        CHECK(h.log.approval_calls == 1);
+        CHECK(s.run_turn("iki").status == rasat::TurnStatus::Done);
+        CHECK(h.log.approval_calls == 1); // ayni normalize yol: oturum onayi gecerli
+        CHECK(s.run_turn("uc").status == rasat::TurnStatus::Done);
+        CHECK(h.log.approval_calls == 2); // baska hassas dosya: yeniden sorulur
+        CHECK(s.run_turn("dort").status == rasat::TurnStatus::Done);
+        CHECK(h.log.approval_calls == 3);
+        check_history(s.messages_json());
+    }
+    { // YOLO: bugunku davranis korunur, sorusuz okur.
+        Harness h;
+        h.cfg.mode = rasat::ApprovalMode::Yolo;
+        h.cfg.tool_ctx.cwd_utf8 = cwd_u8;
+        queue_tool_turn(h, "o3_y1", "read_file", read_args_json(".env"));
+        queue_tool_turn(h, "o3_y2", "read_file", read_args_json("../outside/dis.txt"));
+        rasat::AgentSession &s = h.start();
+        CHECK(s.run_turn("bir").status == rasat::TurnStatus::Done);
+        CHECK(s.run_turn("iki").status == rasat::TurnStatus::Done);
+        CHECK(h.log.approval_calls == 0);
+        CHECK_CONTAINS(s.messages_json(), "O3_CWD_ENV_SIR");
+        CHECK_CONTAINS(s.messages_json(), "O3_DIS_ICERIK");
+    }
+    { // Bilinmeyen mod (Plan-benzeri fail-closed deger): hassas okuma sorulur.
+        Harness h;
+        h.cfg.mode = static_cast<rasat::ApprovalMode>(99);
+        h.cfg.tool_ctx.cwd_utf8 = cwd_u8;
+        h.log.answer = rasat::ApprovalAnswer::No;
+        queue_tool_turn(h, "o3_p1", "read_file", read_args_json(".env"));
+        rasat::AgentSession &s = h.start();
+        CHECK(s.run_turn("oku").status == rasat::TurnStatus::Done);
+        CHECK(h.log.approval_calls == 1);
+        CHECK(h.log.tool_starts.empty());
+    }
+    { // Geri cagri yoksa fail-closed: hassas okuma reddedilir.
+        Harness h;
+        h.cfg.tool_ctx.cwd_utf8 = cwd_u8;
+        h.log.ask_enabled = false;
+        queue_tool_turn(h, "o3_c1", "read_file", read_args_json(".env"));
+        rasat::AgentSession &s = h.start();
+        CHECK(s.run_turn("oku").status == rasat::TurnStatus::Done);
+        CHECK(h.log.approval_calls == 0);
+        CHECK(h.log.tool_starts.empty());
+        CHECK(s.messages_json().find("O3_CWD_ENV_SIR") == std::string::npos);
+    }
+    { // list_dir: cwd ici sorusuz; cwd disi sorulur.
+        Harness h;
+        h.cfg.tool_ctx.cwd_utf8 = cwd_u8;
+        h.log.answer = rasat::ApprovalAnswer::No;
+        queue_tool_turn(h, "o3_l1", "list_dir", read_args_json("alt"));
+        queue_tool_turn(h, "o3_l2", "list_dir", read_args_json("../outside"));
+        rasat::AgentSession &s = h.start();
+        CHECK(s.run_turn("listele1").status == rasat::TurnStatus::Done);
+        CHECK(h.log.approval_calls == 0);
+        CHECK(h.log.tool_starts.size() == 1);
+        CHECK(s.run_turn("listele2").status == rasat::TurnStatus::Done);
+        CHECK(h.log.approval_calls == 1);
+        CHECK(h.log.tool_starts.size() == 1); // ikinci listeleme calismadi
+    }
+    { // read_file path argumani okunamazsa fail-closed red (soru yok, calisma yok).
+        Harness h;
+        h.cfg.tool_ctx.cwd_utf8 = cwd_u8;
+        h.log.answer = rasat::ApprovalAnswer::Yes;
+        queue_tool_turn(h, "o3_b1", "read_file", "{\"offset\":2}");
+        rasat::AgentSession &s = h.start();
+        CHECK(s.run_turn("oku").status == rasat::TurnStatus::Done);
+        CHECK(h.log.approval_calls == 0);
+        CHECK(h.log.tool_starts.empty());
+    }
+
+    rasat::memory_tool_set_home(g_ctx.cwd_utf8);
+    remove_tree(root_w);
+}
+
 static void test_memory_gate() {
     g_cancel = 0;
     rasat::memory_tool_set_home(g_ctx.cwd_utf8);
@@ -1808,6 +2145,8 @@ int main() {
     test_permanent_transport_error_has_no_retry();
     test_retry_notice_zero_wait();
     test_history_callback();
+    test_gate_fail_closed();
+    test_read_gate();
     test_memory_gate();
     test_prune_integration();
     test_reasoning_effort_request();

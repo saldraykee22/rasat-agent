@@ -250,6 +250,13 @@ HeadScan scan_head(const std::string &head, const std::string &api_key) {
             cJSON_Delete(root);
             continue;
         }
+        // R27-U6: load_session_text ile aynı rol whitelist'i (sistem istemi hariç
+        // sözleşmesi korunur: system artık kabul edilen satır değil).
+        const std::string role_s(jrole->valuestring);
+        if (role_s != "user" && role_s != "assistant" && role_s != "tool") {
+            cJSON_Delete(root);
+            continue;
+        }
         if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "redaction_error"))) {
             cJSON_Delete(root);
             continue;
@@ -258,10 +265,7 @@ HeadScan scan_head(const std::string &head, const std::string &api_key) {
             cJSON_Delete(root); // idempotent yükleme: tekrar eden uid atlanır
             continue;
         }
-        const std::string role_s(jrole->valuestring);
-        // Sözleşme: mesaj sayısı sistem istemi HARİÇ.
-        if (role_s != "system")
-            ++out.msg_lines;
+        ++out.msg_lines;
         if (!have_title && role_s == "user") {
             const cJSON *content = cJSON_GetObjectItemCaseSensitive(root, "content");
             if (cJSON_IsString(content) && content->valuestring != 0) {
@@ -419,7 +423,8 @@ bool setup_resumed_session(const Target &t, const std::string &cwd_utf8,
 
     std::shared_ptr<SessionWriteState> w(new SessionWriteState());
     std::string e;
-    // open(): var olan dosyayı ekleme konumunda açar; yarım kuyruğu '\n' ile kapatır.
+    // open(): var olan dosyayı ekleme konumunda açar; yarım kuyruğa dokunmaz
+    // (R27-U5: '\n', ilk başarılı eklemede yazılır).
     if (!w->file.open(t.home, path, e, &notes)) {
         error = std::string(L("session file could not be opened: ", "oturum dosyası açılamadı: ")) + sanitize_output(e);
         return false;

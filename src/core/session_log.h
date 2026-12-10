@@ -71,6 +71,9 @@ bool encode_event_line(const char *type, const std::string &fields_json, long lo
 //  - Aynı message_uid ikinci kez görülürse kayıt atlanır (idempotent yükleme).
 //  - Satır sonundaki '\r' (CRLF ile yazılmış dosya) sessizce yok sayılır.
 //  - Bilinmeyen t değeri uyarıyla atlanır.
+//  - (R27-U6) msg rol whitelist'i (user/assistant/tool) ve yinelenen JSON
+//    anahtarı (iç içe dahil) reddi BU fonksiyonun kendisindedir: çağıran
+//    zincire güvenilmez, system/developer satırı ve dup'lı satır atlanır.
 SessionLoad load_session_text(const std::string &text_utf8);
 
 } // namespace rasat

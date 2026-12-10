@@ -17,8 +17,8 @@
 
 namespace rasat {
 
-const char *app_version();         // 0.1.0-beta (tek tanim: app_common.cpp)
-std::string app_user_agent();      // rasat/0.1.0-beta (surumden turer)
+const char *app_version();         // 0.1.1-beta (tek tanim: app_common.cpp)
+std::string app_user_agent();      // rasat/0.1.1-beta (surumden turer)
 
 const unsigned long kAppConnectTimeoutMs = 20000;
 const unsigned long kAppIoTimeoutMs = 60000;

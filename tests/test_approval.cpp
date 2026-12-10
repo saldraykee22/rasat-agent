@@ -405,6 +405,15 @@ int main() {
     CHECK(rasat::apply_mode(Verdict::Allow, static_cast<ApprovalMode>(9)) == Verdict::Block);
     CHECK(rasat::apply_mode(Verdict::Ask, static_cast<ApprovalMode>(9)) == Verdict::Block);
 
+    // R27-U8: varsayılan ApprovalResult reddetmeli (Block); çağıran verdict'i
+    // hiç atamadan kullanırsa bile Allow'a düşülmez.
+    {
+        const ApprovalResult def;
+        CHECK(def.verdict == Verdict::Block);
+        CHECK(rasat::apply_mode(def, ApprovalMode::Normal) == Verdict::Block);
+        CHECK(rasat::apply_mode(def, ApprovalMode::Yolo) == Verdict::Block);
+    }
+
     // YOLO: Ask -> Allow, Block -> Block (uçtan uca)
     CHECK(rasat::apply_mode(rasat::classify_command("del /s *.tmp").verdict, ApprovalMode::Yolo) ==
           Verdict::Allow);

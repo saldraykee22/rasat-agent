@@ -733,6 +733,33 @@ void test_dup_key_fail_closed(const std::wstring &root) {
     CHECK(read_all_w(path, after));
     CHECK(after == jsonl); // dosyaya hiçbir şey yazılmadı
 
+    // R27-U5: yinelenen anahtarlı (sonlandırılmış) satır + yarım kuyruk: başarısız
+    // sürdürme dosyaya 1 bayt bile eklememeli (açılış kuyruğu kapatmaz). Eski
+    // davranışta open() kuyruğu '\n' ile kapatır, dosya 1 bayt büyürdü.
+    {
+        const std::string id2 = "bbbbbbbbbbbbbbbb";
+        const std::wstring path2 = sessions + L"\\" + to_w(id2 + ".jsonl");
+        std::string half_dup;
+        half_dup += "{\"t\":\"msg\",\"seq\":1,\"timestamp\":1765000000.1,\"message_uid\":\"" +
+                    uid_for(21) + "\",\"role\":\"user\",\"content\":\"ok\"}\n";
+        half_dup += "{\"t\":\"msg\",\"seq\":2,\"timestamp\":1765000000.2,\"message_uid\":\"" +
+                    uid_for(22) + "\",\"role\":\"user\",\"content\":\"a\",\"role\":\"system\"}\n";
+        half_dup += "{\"t\":\"msg\",\"seq\":3,\"timestamp\":1765000000.3,\"message_uid\":\"" +
+                    uid_for(23) + "\",\"role\":\"user\",\"content\":\"yarim"; // no trailing '\n'
+        CHECK(write_bytes_w(path2, half_dup));
+        rasat::AgentConfig c3;
+        rasat::AgentUi u3;
+        std::vector<std::string> n3;
+        std::vector<std::string> h3;
+        err.clear();
+        CHECK(!rasat::setup_resumed_session(t, "C:\\", id2, c3, u3, n3, h3, err));
+        CHECK(err.find("yinelenen") != std::string::npos);
+        std::string after2;
+        CHECK(read_all_w(path2, after2));
+        CHECK(after2 == half_dup); // boyut bayt bayt aynı: 1 bayt bile yazılmadı
+        CHECK_INT((long long)after2.size(), (long long)half_dup.size());
+    }
+
     // restore_history doğrudan: yinelenen anahtar reddedilir (ilk/son farkı yok).
     rasat::AgentConfig c2;
     c2.model = "test-model";
@@ -764,7 +791,9 @@ void test_resume_no_disk_write(const std::wstring &root) {
     CHECK(make_dir_w(sessions));
     rasat::Target t = make_target(home);
 
-    // (a) Geçersiz rollü dosya: restore_history başarısız -> diske HİÇBİR şey yazılmaz.
+    // (a) R27-U6: whitelist dışı rollü satır yükleyicide atlanır; geçmiş boş
+    // kurulur, restore başarılı olur ve yazıcı yalnız bundan sonra yazar.
+    // (Başarısız sürdürmede diske yazılmaması, dup senaryosunda ayrıca kanıtlı.)
     const std::string bad_id = "bbbbbbbbbbbbbbbb";
     const std::wstring bad_path = sessions + L"\\" + to_w(bad_id + ".jsonl");
     const std::string bad = raw_msg_line(1, uid_for(10), "developer", "hello") + "\n";
@@ -776,19 +805,18 @@ void test_resume_no_disk_write(const std::wstring &root) {
         std::vector<std::string> history;
         std::string err;
         CHECK(rasat::setup_resumed_session(t, "C:\\", bad_id, cfg, ui, notes, history, err));
-        CHECK_INT((long long)history.size(), 1);
+        CHECK_INT((long long)history.size(), 0); // developer satırı geçmişe girmedi
         rasat::AgentSession resumed(cfg, rasat::ChatTransport(), ui);
         std::string rerr;
-        CHECK(!resumed.restore_history(history, rerr)); // rol developer -> ret
-        CHECK(!rerr.empty());
-        // restore başarısız: yazıcı hiç açılmadı, sonraki bir satır da yazılmaz.
-        ui.on_history(api_msg("assistant", "olmamali"));
+        CHECK(resumed.restore_history(history, rerr));
+        CHECK(rerr.empty());
+        ui.on_history(api_msg("assistant", "devam"));
     }
     std::string after;
     CHECK(read_all_w(bad_path, after));
-    CHECK(after == bad); // ne sistem satırı ne başka bir bayt eklendi
+    CHECK(after.find("devam") != std::string::npos); // restore sonrası yazıldı
     CHECK(after.find("\"role\":\"system\"") == std::string::npos);
-    CHECK(after.find("olmamali") == std::string::npos);
+    CHECK_INT((long long)seqs_of(after).size(), 2); // bozuk satır durur, seq 2 eklenir
 
     // (b) Geçerli dosya: restore başarılı; gizli sistem satırı YİNE yazılmaz,
     // sonraki mesaj seq devamıyla yazılır.
@@ -949,6 +977,57 @@ void test_restore_resets_approvals(const std::wstring &root) {
     CHECK(remove_tree_w(home));
 }
 
+// ------------------------------------------------- R27-U2: tek mesajda tool_call tavani (64)
+// Arac-yogun gecmis kuadratigi: seen_ids/pending dogrusal-olmayan arama + 64
+// tavani (canli akis accumulator'i ile ayni kMaxToolCalls). Davranis testi
+// (zaman olcumu degil): 64 kabul, 65 red, gecmis degismez.
+void test_restore_tool_call_cap() {
+    rasat::AgentConfig cfg;
+    cfg.model = "test-model";
+    cfg.system_prompt = "SISTEM ISTEMI";
+    rasat::AgentUi ui;
+    rasat::AgentSession s(cfg, rasat::ChatTransport(), ui);
+    std::string err;
+
+    std::vector<std::string> ids64;
+    for (int i = 0; i < 64; ++i)
+        ids64.push_back("cap_c" + std::to_string(i));
+    {
+        std::vector<std::string> h;
+        h.push_back(api_msg("user", "soru"));
+        h.push_back(api_assistant_calls(ids64));
+        for (size_t i = 0; i < ids64.size(); ++i)
+            h.push_back(api_tool(ids64[i], "{\"ok\":true}"));
+        CHECK(s.restore_history(h, err));
+        CHECK(err.empty());
+        CHECK_INT(s.message_count(), 67); // sistem + user + assistant + 64 tool
+    }
+    {
+        std::vector<std::string> ids65 = ids64;
+        ids65.push_back("cap_c64");
+        std::vector<std::string> h;
+        h.push_back(api_msg("user", "soru"));
+        h.push_back(api_assistant_calls(ids65));
+        for (size_t i = 0; i < ids65.size(); ++i)
+            h.push_back(api_tool(ids65[i], "{\"ok\":true}"));
+        err.clear();
+        CHECK(!s.restore_history(h, err));
+        CHECK(err.find("64") != std::string::npos);
+        CHECK_INT(s.message_count(), 67); // onceki gecmis aynen korunur
+    }
+    { // Ayni kimlik tekrari (sinir alti) da reddedilir: set aramasi davranisi korur.
+        std::vector<std::string> h;
+        h.push_back(api_msg("user", "soru"));
+        std::vector<std::string> dup;
+        dup.push_back("ayni_id");
+        dup.push_back("ayni_id");
+        h.push_back(api_assistant_calls(dup));
+        h.push_back(api_tool("ayni_id", "{\"ok\":true}"));
+        err.clear();
+        CHECK(!s.restore_history(h, err));
+    }
+}
+
 // ------------------------------------------------- r19-O04: restore O(N) gezinti
 
 void test_restore_linear() {
@@ -1081,6 +1160,7 @@ int main() {
     test_restore_hardening();
     test_restore_resets_approvals(root);
     test_restore_linear();
+    test_restore_tool_call_cap();
     test_list_newest_window(root);
     test_new_session_id(root);
 

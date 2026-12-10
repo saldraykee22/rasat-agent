@@ -3,6 +3,35 @@
 All notable changes to Rasat Agent are recorded here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.1.1-beta — 2026-12-10
+
+### Added
+- Application icon (`src/rasat.ico`: 16/32/48 px, XP-compatible) and README logo.
+- Console `/resume` (`/devam`): list saved sessions and reopen one by number or id,
+  reusing the window's session-archive path; a failed reopen leaves the current
+  session untouched.
+- Release packaging now scans the `skills/` tree for reparse points/junctions and
+  sensitive file names (`.env*`, `*.pem`, `*.key`, `id_rsa*`, `credentials*`,
+  `secrets*`) before copying; a hit fails the release.
+
+### Fixed
+- GUI preview (`--onizleme`) sample texts are fully bilingual, including file names
+  (`old-cache.tmp` in English).
+- GUI clipping at small window sizes: the model combo widens to the longest model
+  name (drop-down width included) and status-bar panes are sized from measured text.
+- File attachments: sensitive-name patterns (`credentials*`, `secrets*`, `env`
+  stem) and case-variant `</DOSYA>` escapes warn/block correctly, and the full-path
+  reparse check runs again at send time (TOCTOU).
+
+### Security
+- `read_file`/`list_dir` now pass the approval gate for sensitive names (`.env*`,
+  `id_rsa*`, `*.pem`/`*.key`, `credentials*`, `secrets*`, home `config.yaml`/`sessions\`)
+  and targets outside the working folder; YOLO is unchanged and session approval is
+  per-path. Approval gate is fail-closed for unreadable args and unknown answers;
+  session resume no longer writes a byte to a rejected file's partial tail; the
+  session loader rejects non-user/assistant/tool roles and duplicate JSON keys;
+  the exe-side default home is UNC-checked; history restore caps tool calls at 64/message.
+
 ## 0.1.0-beta — 2026-12-10
 
 ### Added

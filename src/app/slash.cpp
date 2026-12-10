@@ -3,6 +3,7 @@
 #include "app/slash.h"
 
 #include <cstddef>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -150,6 +151,45 @@ bool resolve_cwd_argument(const std::string &arg, const SlashHooks &hooks, std::
     return true;
 }
 
+// Unix saniyeden UTC gun.ay.yil bicimi (Howard Hinnant gun algoritmasi;
+// sidebar.cpp ile ayni donusum, saat/tarih kutuphanesine bagli degil).
+std::string slash_format_unix_date(unsigned long long unix_sec) {
+    if (unix_sec == 0)
+        return std::string("-");
+    const long long day = static_cast<long long>(unix_sec / 86400ULL);
+    const long long z = day + 719468;
+    const long long era = (z >= 0 ? z : z - 146096) / 146097;
+    const unsigned long long doe = static_cast<unsigned long long>(z - era * 146097);
+    const unsigned long long yoe =
+        (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    long long y = static_cast<long long>(yoe) + era * 400LL;
+    const unsigned long long doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const unsigned long long mp = (5 * doy + 2) / 153;
+    const unsigned long long d = doy - (153 * mp + 2) / 5 + 1;
+    const unsigned long long m = (mp < 10 ? mp + 3 : mp - 9);
+    if (m <= 2)
+        ++y;
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%02llu.%02llu.%04lld", d, m, y);
+    return std::string(buf);
+}
+
+// Tamami rakamsa sayisal degeri yazar (tasma durumunda buyuk deger).
+bool slash_parse_small_number(const std::string &s, size_t &out) {
+    if (s.empty())
+        return false;
+    unsigned long long v = 0;
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (!slash_ascii_digit(s[i]))
+            return false;
+        v = v * 10ULL + (unsigned long long)(s[i] - '0');
+        if (v > 1000000ULL)
+            v = 1000001ULL; // liste boyunu asar; aralik denetimi reddeder
+    }
+    out = (size_t)v;
+    return true;
+}
+
 }  // namespace
 
 std::vector<SlashCommandInfo> slash_commands() {
@@ -180,6 +220,8 @@ std::vector<SlashCommandInfo> slash_commands() {
         {"/cwd", "/cwd", "show / change the tools' working folder: /cwd <path>",
          "araçların çalışma klasörünü yaz / değiştir: /cwd <yol>"},
         {"/test", "/test", "test the model connection", "model bağlantısını test et"},
+        {"/resume", "/devam", "reopen a past session (console): /resume [n|id]",
+         "eski oturumu yeniden aç (konsol): /devam [n|kimlik]"},
         {"/exit", "/çıkış", "exit (CLI only)", "çık (yalnız CLI)"},
     };
     const bool en = (current_lang() == Lang::En);
@@ -423,6 +465,76 @@ SlashResult execute_slash_command(const std::string &input, const SlashHooks &ho
         if (!resolve_cwd_argument(arg, hooks, result.cwd_abs, result.cwd_utf8, result.lines))
             return result;
         result.action = SlashAction::ChangeCwd;
+        return result;
+    }
+    if (cmd == "/resume" || cmd == "/devam") {
+        const size_t kResumeListMax = 20;
+        if (!hooks.list_sessions || !hooks.resume_session) {
+            result.lines.push_back(L("resuming a session is not supported in this interface",
+                                     "oturum sürdürme bu arayüzde desteklenmiyor"));
+            return result;
+        }
+        std::vector<SlashSessionInfo> sessions;
+        std::string lerr;
+        if (!hooks.list_sessions(sessions, lerr)) {
+            result.lines.push_back(
+                std::string(L("saved sessions could not be listed: ",
+                              "kayıtlı oturumlar listelenemedi: ")) +
+                sanitize_output(lerr.empty()
+                                    ? std::string(L("unknown error", "bilinmeyen hata"))
+                                    : lerr));
+            return result;
+        }
+        if (sessions.size() > kResumeListMax)
+            sessions.resize(kResumeListMax);
+        if (arg.empty()) {
+            if (sessions.empty()) {
+                result.lines.push_back(L("no saved sessions", "kayıtlı oturum yok"));
+                return result;
+            }
+            result.lines.push_back(
+                L("saved sessions (newest first):", "kayıtlı oturumlar (en yeni önce):"));
+            for (size_t i = 0; i < sessions.size(); ++i) {
+                result.lines.push_back(
+                    "  " + std::to_string((unsigned long long)(i + 1)) + ". " +
+                    sanitize_output(sessions[i].title) + " — " +
+                    slash_format_unix_date(sessions[i].modified_unix) + " · " +
+                    sanitize_output(sessions[i].id));
+            }
+            result.lines.push_back(
+                L("resume one with: /resume <n> or /resume <id>",
+                  "birini sürdürmek için: /devam <n> veya /devam <kimlik>"));
+            return result;
+        }
+        std::string id;
+        size_t num = 0;
+        if (slash_parse_small_number(arg, num)) {
+            if (num == 0 || num > sessions.size()) {
+                result.lines.push_back(
+                    std::string(L("no session with that number: ",
+                                  "bu numaraya sahip oturum yok: ")) +
+                    sanitize_output(arg));
+                return result;
+            }
+            id = sessions[num - 1].id;
+        } else {
+            id = arg;
+        }
+        std::string rerr;
+        // Hook basarisizsa mevcut oturum AYNEN kalir (swap hook icinde, yalniz basarida).
+        if (!hooks.resume_session(id, rerr)) {
+            result.lines.push_back(
+                std::string(L("session could not be opened: ", "oturum açılamadı: ")) +
+                sanitize_output(rerr.empty()
+                                    ? std::string(L("unknown error", "bilinmeyen hata"))
+                                    : rerr) +
+                L(" — current session unchanged", " — mevcut oturum değişmedi"));
+            return result;
+        }
+        result.action = SlashAction::ResumeSession;
+        result.resume_id = id;
+        result.lines.push_back(std::string(L("session resumed: ", "oturum sürdürülüyor: ")) +
+                               sanitize_output(id));
         return result;
     }
     if (cmd == "/test") {

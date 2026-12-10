@@ -90,6 +90,7 @@ APP_CXX=(
     src/gui/theme.cpp
     src/gui/transcript_view.cpp
     src/gui/sidebar.cpp
+    src/gui/attach_read.cpp
     src/gui/main_window.cpp
     src/gui/ui_bridge.cpp
     # v0.0.4: Hermes uyumluluk + budama + retry + oturum JSONL

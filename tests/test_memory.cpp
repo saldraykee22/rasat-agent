@@ -547,7 +547,7 @@ void test_hermes_fixtures_roundtrip(const std::wstring &root, const std::string 
         CHECK(fx_n > 0 && fx_n < MAX_PATH);
         rasat::memory_tool_set_home(rasat::fs_utf8_from_wide(std::wstring(abs_fx)));
         rasat::memory_tool_init_session();
-        const rasat::MemoryStore &st = rasat::memory_tool_store();
+        const rasat::MemoryStore st = rasat::memory_tool_store_copy();
 
         cJSON *exp_mem = cJSON_GetObjectItemCaseSensitive(exp, "memory_entries");
         cJSON *exp_usr = cJSON_GetObjectItemCaseSensitive(exp, "user_entries");
@@ -2037,6 +2037,21 @@ void test_r19_snapshot_is_copy_and_race_safe(const std::wstring &root) {
     CHECK(before.entries.size() == 1);
     const rasat::MemorySnapshot after = rasat::memory_tool_snapshot("memory");
     CHECK_INT(after.entry_count, 2);
+
+    // R27-U1: kilitsiz ham referans API'si kalktı; yerine kilit altında kopya
+    // döndüren memory_tool_store_copy() var. Kopyayı değiştirmek depoya sızmaz.
+    {
+        rasat::MemoryStore copy1 = rasat::memory_tool_store_copy();
+        CHECK_INT(copy1.entries_for("memory").size(), 2);
+        copy1.set_entries("memory", std::vector<std::string>(1, "KOPYA_SIZMASI"));
+        const rasat::MemoryStore copy2 = rasat::memory_tool_store_copy();
+        CHECK_INT(copy2.entries_for("memory").size(), 2);
+        bool leaked = false;
+        for (size_t i = 0; i < copy2.entries_for("memory").size(); ++i)
+            if (copy2.entries_for("memory")[i] == "KOPYA_SIZMASI")
+                leaked = true;
+        CHECK(!leaked);
+    }
 
     // Eşzamanlı yazıcı + snapshot: kilit sayesinde çökme/bozulma olmaz.
     SnapshotRaceState st;

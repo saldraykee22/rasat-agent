@@ -20,7 +20,9 @@ enum class ApprovalMode { Normal, Yolo };
 enum class Verdict { Allow, Ask, Block };
 
 struct ApprovalResult {
-    Verdict verdict = Verdict::Allow;
+    // R27-U8: varsayılan reddetmedir (Block). Verdict'i hiç atamayan bir çağıran
+    // Allow'a düşemez; classify_command her yolda verdict'i açıkça yazar.
+    Verdict verdict = Verdict::Block;
     std::string reason;       // Türkçe kısa açıklama
     std::string matched_rule; // eşleşen kural kimliği ("A07" gibi), eşleşme yoksa boş
     // Komut cmd.exe kurallarına göre ayrıştırılamadı. YOLO modunda bile Ask kalır;

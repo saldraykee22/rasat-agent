@@ -561,7 +561,8 @@ void TranscriptModel::populate_preview() {
     add_tool_start("read_file", "src/gui/theme.cpp",
                    "{\"path\":\"src/gui/theme.cpp\",\"offset\":1,\"limit\":40}", 1000);
     finish_tool_call("read_file",
-                     "{\"ok\":true,\"content\":\"1|// tema ve rasat-ui.ini\\n2|ThemeColors theme_colors(UiTheme t)\"}",
+                     L("{\"ok\":true,\"content\":\"1|// theme and rasat-ui.ini\\n2|ThemeColors theme_colors(UiTheme t)\"}",
+                       "{\"ok\":true,\"content\":\"1|// tema ve rasat-ui.ini\\n2|ThemeColors theme_colors(UiTheme t)\"}"),
                      true, std::string(), 1200);
 
     // 2. Tamamlanmis ve ACILMIS arac satiri
@@ -587,7 +588,8 @@ void TranscriptModel::populate_preview() {
                 "Hata: C:\\Windows\\system.ini yaz\xC4\xB1lamad\xC4\xB1 \xE2\x80\x94 korumal\xC4\xB1 yol reddedildi."));
 
     // 4. Bekleyen onay karti (dugmeler onizleme modunda yalniz karti kapatir)
-    add_approval_card(1, "terminal", "del /q build\\eski-onbellek.tmp",
+    add_approval_card(1, "terminal",
+                      L("del /q build\\old-cache.tmp", "del /q build\\eski-onbellek.tmp"),
                       L("The command can delete a local file; user approval is required.",
                         "Komut yerel dosya silebilir; kullan\xC4\xB1" "c\xC4\xB1 onay\xC4\xB1 gerekiyor."));
 }

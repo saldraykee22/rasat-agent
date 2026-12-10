@@ -40,8 +40,10 @@ bool ensure_dir_component_w(const std::wstring &abs_path, const void *security_a
 // - Yol mutlak UTF-8'dir; ara klasörler yoksa oluşturulur, uzun yollarda \\?\ öneki
 //   (winenv long_path_w) kullanılır.
 // - Dosya yalnız FILE_SHARE_READ ile paylaşılır (biz yazarken başkası yazamaz).
-// - Açılışta dosya '\n' ile bitmiyorsa (yarım kuyruk) önce '\n' yazılıp flush edilir;
-//   böylece yeni satır bozuk satıra yapışmaz. Yükleyici o satırı WARN ile atlar.
+// - Açılışta dosya '\n' ile bitmiyorsa (yarım kuyruk) DİSKE HİÇBİR BAYT yazılmaz
+//   (R27-U5: çağıranın dup/doğrulama reddi dosyayı değiştirmez). Kuyruk, ilk
+//   append_line'da yeni satırın önüne '\n' eklenerek kapatılır; yükleyici yarım
+//   satırı WARN ile atlar.
 // - notes (varsa) güvenlik uyarılarını alır (DACL kurulamadı vb.); önceki içerik
 //   korunur, yalnız ekleme yapılır. Reddedilen yolda çağıran taraf oturum kaydını
 //   kapatmalıdır (uygulama çalışmaya devam eder).
@@ -74,7 +76,7 @@ public:
     // sonuna döner (ekleme kaldığı yerden sürer).
     bool read_all(std::string &out, std::string &error);
 
-    // Eklenen bayt sayısı (açılışta kapatılan yarım kuyruk dahil).
+    // Dosyadaki bayt sayısı (ilk eklemede kapatılan yarım kuyruğun '\n'i dahil).
     unsigned long long size() const;
 
 private:

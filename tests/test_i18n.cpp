@@ -363,6 +363,16 @@ static void test_preview_both_languages() {
     CHECK(contains(text_en, "Check the GUI layout"));
     CHECK(contains(text_en, "access denied: system folder"));
     CHECK(!has_turkish_chars(text_en));
+    // Onay karti ornek komutu da secili dile gore (dosya adi dahil).
+    bool en_card_found = false;
+    for (size_t i = 0; i < model_en.size(); ++i) {
+        const rasat::TranscriptItem &it = model_en.at(i);
+        if (contains(it.approval_summary, "old-cache.tmp"))
+            en_card_found = true;
+        CHECK(!contains(it.approval_summary, "eski-onbellek"));
+        CHECK(!contains(it.tool_summary, "eski-onbellek"));
+    }
+    CHECK(en_card_found);
 
     rasat::set_lang(Lang::Tr);
     rasat::TranscriptModel model_tr;
@@ -370,6 +380,12 @@ static void test_preview_both_languages() {
     const std::string text_tr = model_tr.all_copy_text(2000);
     CHECK(contains(text_tr, "GUI yerle\xC5\x9F"));
     CHECK(contains(text_tr, "eri\xC5\x9Fim reddedildi"));
+    bool tr_card_found = false;
+    for (size_t i = 0; i < model_tr.size(); ++i) {
+        if (contains(model_tr.at(i).approval_summary, "eski-onbellek.tmp"))
+            tr_card_found = true;
+    }
+    CHECK(tr_card_found);
 }
 
 static void test_context_percent_both_languages() {

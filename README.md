@@ -3,11 +3,15 @@
 </p>
 
 <p align="center">
+  <img src="docs/img/logo.png" alt="Rasat Agent logo" width="80">
+</p>
+
+<p align="center">
   <b>English</b> · <a href="README.tr.md">Türkçe</a>
 </p>
 
 <p align="center">
-  <img alt="Version 0.1.0 beta" src="https://img.shields.io/badge/version-0.1.0--beta-e8b662">
+  <img alt="Version 0.1.1 beta" src="https://img.shields.io/badge/version-0.1.1--beta-e8b662">
   <img alt="Windows XP SP3 and newer" src="https://img.shields.io/badge/Windows-XP%20SP3%2B-1f3a68">
   <img alt="Single 1.5 MB executable" src="https://img.shields.io/badge/size-1.5%20MB-2d6a4f">
   <img alt="No dependencies" src="https://img.shields.io/badge/dependencies-none-2d6a4f">
@@ -24,7 +28,7 @@ brings its own TLS stack, and stores memory, skills and sessions in the file for
 Nous Research's **Hermes Agent**, so an existing Hermes home
 folder can be pointed at it.
 
-> **Status:** `v0.1.0-beta`. The interface speaks **English and Turkish** and follows your
+> **Status:** `v0.1.1-beta`. The interface speaks **English and Turkish** and follows your
 > Windows display language by default. See [Known limitations](#known-limitations).
 
 ## Contents
@@ -61,12 +65,12 @@ folder can be pointed at it.
 
 ## Download and verify
 
-Download `rasat-v0.1.0-beta-win32.zip` and `SHA256SUMS.txt` from the
+Download `rasat-v0.1.1-beta-win32.zip` and `SHA256SUMS.txt` from the
 [Releases](../../releases) page. Verify both the archive and the executable with the
 tool that ships with Windows:
 
 ```bat
-certutil -hashfile rasat-v0.1.0-beta-win32.zip SHA256
+certutil -hashfile rasat-v0.1.1-beta-win32.zip SHA256
 certutil -hashfile rasat.exe SHA256
 ```
 
@@ -135,6 +139,7 @@ Type `/` in the window to see suggestions; `Tab` or `Enter` completes them.
 | `/memory` (`/hafıza`) | Memory usage and preview |
 | `/yolo on\|off\|status` | Approval mode |
 | `/cwd [path]` | Show or set the folder tools run in |
+| `/resume [n\|id]` (`/devam`) | Reopen a past session (console); no argument lists saved sessions |
 | `/test` | Test the model connection |
 | `/exit` (`/çıkış`) | Leave (console only) |
 
@@ -233,12 +238,13 @@ The list with per-skill SHA256 hashes is in [skills/BUNDLED.md](skills/BUNDLED.m
 ## Known limitations
 
 - One conversation at a time. Past sessions can be reopened from the window's session
-  list; the console has no `/resume` yet.
+  list, or in the console with `/resume` (`/devam`).
 - API-key authentication only: no OAuth login, no MCP servers, no automatic updates.
 - The YOLO safety net is a deny-list, not isolation.
-- `read_file` and `list_dir` never ask for approval, in any mode, and can read outside
-  the working folder. Don't let the agent process untrusted content on a machine with
-  secrets it should not see.
+- `read_file` and `list_dir` ask for approval (outside YOLO) only for sensitive names
+  (`.env*`, keys, `credentials*`, `secrets*`, Rasat's `config.yaml` and sessions) and
+  paths outside the working folder; other reads inside the working folder are silent.
+  The check compares paths as text and does not resolve junctions.
 - Windows 2000 support is experimental and may regress without notice.
 
 ## Building from source

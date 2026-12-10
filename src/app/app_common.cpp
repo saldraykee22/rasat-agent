@@ -31,10 +31,10 @@
 namespace rasat {
 
 // Surum TEK yerde tanimlanir; kullanici ajani da bu dizgeden turer.
-// src/rasat.rc (VERSIONINFO) ayni surumu 0.1.0.0 olarak tasir: ikisi birlikte
+// src/rasat.rc (VERSIONINFO) ayni surumu 0.1.1.0 olarak tasir: ikisi birlikte
 // guncellenir (tests/test_version.sh ikisinin tutarliligini denetler).
 namespace {
-const char kAppVersion[] = "0.1.0-beta";
+const char kAppVersion[] = "0.1.1-beta";
 } // namespace
 
 const char *app_version() { return kAppVersion; }

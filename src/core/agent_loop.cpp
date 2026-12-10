@@ -6,9 +6,8 @@
 
 #include <algorithm>
 #include <cstring>
-#include <algorithm>
-#include <cstring>
 #include <new>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -20,7 +19,7 @@
 #include "core/json_guard.h"
 #include "core/prune.h"
 #include "core/retry.h"
-#include "core/text.h"
+#include "core/sensitive_name.h"
 #include "core/text.h"
 #include "tools/memory_tool.h"
 #include "tools/registry.h"
@@ -144,6 +143,200 @@ std::string memory_summary(const std::string &args_json, std::string &err_out) {
     }
     err_out.clear();
     return format_memory_approval_summary(parsed);
+}
+
+// ---------------------------------------------------------------- R27-O3 okuma kapısı
+// read_file/list_dir: hassas ad ya da cwd dışı hedef Normal modda (ve bilinmeyen
+// modda) onay ister; YOLO bugünkü gibi sormaz. Yol çözümlemesi SÖZLÜKSELDİR
+// (core katmanı platformdan bağımsızdır; junction çözümü yapılmaz — araç sonucu
+// "reparse" işaretini taşır). Karşılaştırma Windows semantiğiyle büyük/küçük
+// harf duyarsızdır; '.'/'..' bileşenleri sözlüksel daraltılır.
+
+std::string lower_ascii_copy(const std::string &s) {
+    std::string out = s;
+    for (size_t i = 0; i < out.size(); ++i) {
+        if (out[i] >= 'A' && out[i] <= 'Z')
+            out[i] = static_cast<char>(out[i] - 'A' + 'a');
+    }
+    return out;
+}
+
+bool is_path_sep_at(const std::string &s, size_t i) {
+    return i < s.size() && (s[i] == '\\' || s[i] == '/');
+}
+
+std::vector<std::string> split_path_components(const std::string &p) {
+    std::vector<std::string> parts;
+    size_t i = 0;
+    while (i <= p.size()) {
+        size_t j = i;
+        while (j < p.size() && p[j] != '\\' && p[j] != '/')
+            ++j;
+        if (j > i)
+            parts.push_back(p.substr(i, j - i));
+        if (j >= p.size())
+            break;
+        i = j + 1;
+    }
+    return parts;
+}
+
+std::vector<std::string> normalize_path_components(std::vector<std::string> base,
+                                                   const std::vector<std::string> &parts) {
+    for (size_t i = 0; i < parts.size(); ++i) {
+        if (parts[i] == ".")
+            continue;
+        if (parts[i] == "..") {
+            if (!base.empty())
+                base.pop_back();
+            continue;
+        }
+        base.push_back(lower_ascii_copy(parts[i]));
+    }
+    return base;
+}
+
+bool parse_absolute_drive_path(const std::string &p, char &drive_out,
+                               std::vector<std::string> &comps_out) {
+    if (!(p.size() >= 3 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) &&
+          p[1] == ':' && is_path_sep_at(p, 2)))
+        return false;
+    drive_out = (p[0] >= 'a' && p[0] <= 'z') ? static_cast<char>(p[0] - 'a' + 'A') : p[0];
+    comps_out = normalize_path_components(std::vector<std::string>(),
+                                          split_path_components(p.substr(3)));
+    return true;
+}
+
+struct ReadPathInfo {
+    bool valid = false;   // mutlak sürücü yolu olarak sınıflandırılabildi
+    bool network = false; // UNC / ad alanı (\\ ile başlar)
+    char drive = 0;       // büyük harf sürücü, yoksa 0
+    std::vector<std::string> comps; // küçük harfe çevrilmiş, daraltılmış bileşenler
+    bool empty() const { return comps.empty(); }
+    std::string basename() const { return comps.empty() ? std::string() : comps.back(); }
+};
+
+ReadPathInfo resolve_read_target(const std::string &cwd_utf8, const std::string &path_utf8) {
+    ReadPathInfo info;
+    char cwd_drive = 0;
+    std::vector<std::string> cwd_comps;
+    const bool cwd_valid = parse_absolute_drive_path(cwd_utf8, cwd_drive, cwd_comps);
+
+    const bool starts_pair_sep = is_path_sep_at(path_utf8, 0) && is_path_sep_at(path_utf8, 1);
+    if (starts_pair_sep) {
+        info.network = true;
+        info.comps = normalize_path_components(std::vector<std::string>(),
+                                               split_path_components(path_utf8));
+        return info;
+    }
+    if (path_utf8.size() >= 2 &&
+        ((path_utf8[0] >= 'A' && path_utf8[0] <= 'Z') || (path_utf8[0] >= 'a' && path_utf8[0] <= 'z')) &&
+        path_utf8[1] == ':') {
+        if (is_path_sep_at(path_utf8, 2)) {
+            info.valid = parse_absolute_drive_path(path_utf8, info.drive, info.comps);
+        } else {
+            // Sürücü-göreli (C:foo): araç reddeder; kapı tarafında sınıflandırılamaz
+            // sayılır (dışarıda muamelesi görür, fail-closed yönde sorulur).
+            info.drive = (path_utf8[0] >= 'a' && path_utf8[0] <= 'z')
+                             ? static_cast<char>(path_utf8[0] - 'a' + 'A')
+                             : path_utf8[0];
+            info.comps = normalize_path_components(std::vector<std::string>(),
+                                                   split_path_components(path_utf8.substr(2)));
+        }
+        return info;
+    }
+    if (is_path_sep_at(path_utf8, 0)) {
+        // Kök-göreli (tek '\'): fs katmanı cwd sürücüsünün köküne çözer.
+        if (cwd_valid) {
+            info.valid = true;
+            info.drive = cwd_drive;
+            info.comps = normalize_path_components(
+                std::vector<std::string>(), split_path_components(path_utf8.substr(1)));
+        } else {
+            info.comps = normalize_path_components(std::vector<std::string>(),
+                                                   split_path_components(path_utf8.substr(1)));
+        }
+        return info;
+    }
+    // Göreli: cwd bileşenlerinin üzerine daraltılır.
+    if (cwd_valid) {
+        info.valid = true;
+        info.drive = cwd_drive;
+        info.comps = normalize_path_components(cwd_comps, split_path_components(path_utf8));
+    } else {
+        info.comps = normalize_path_components(std::vector<std::string>(),
+                                               split_path_components(path_utf8));
+    }
+    return info;
+}
+
+bool path_inside_components(const std::vector<std::string> &target,
+                            const std::vector<std::string> &prefix) {
+    if (target.size() < prefix.size())
+        return false;
+    for (size_t i = 0; i < prefix.size(); ++i) {
+        if (target[i] != prefix[i])
+            return false;
+    }
+    return true;
+}
+
+// Hassas temel ad: görevdeki genel desenler + mevcut attach listesi. Attach'in
+// "her nokta dosyası" kuralı daraltılır (yalnız .env* ve uzantı temelli hassas
+// adlar kapıya girer; "." / ".gitignore" gibi genel okumalar sorusuz kalır).
+bool read_basename_sensitive(const std::string &low) {
+    if (low.empty())
+        return false;
+    const bool starts_env = low.rfind(".env", 0) == 0;
+    if (starts_env || low.rfind("id_rsa", 0) == 0 || low.rfind("id_ed25519", 0) == 0 ||
+        low.rfind("credentials", 0) == 0 || low.rfind("secrets", 0) == 0)
+        return true;
+    if (low.size() >= 4 && low.compare(low.size() - 4, 4, ".pem") == 0)
+        return true;
+    if (low.size() >= 4 && low.compare(low.size() - 4, 4, ".key") == 0)
+        return true;
+    if (file_name_sensitive(low)) {
+        if (low[0] == '.' && !starts_env) {
+            const std::string ext = name_extension_lower(low);
+            return ext == "pem" || ext == "key" || ext == "pfx" || ext == "p12" ||
+                   ext == "kdbx" || ext == "env";
+        }
+        return true;
+    }
+    return false;
+}
+
+// Rasat evi altı hassaslığı: <ev>\config.yaml ve <ev>\sessions\** (.env/ca.pem
+// genel desenlerle zaten kapsanır). Ev bilinmiyorsa bu kural uygulanmaz;
+// genel desenler ve cwd-dışı kuralı yine devrededir.
+bool read_home_sensitive(const ReadPathInfo &target, const std::string &home_utf8) {
+    if (!target.valid || home_utf8.empty())
+        return false;
+    char home_drive = 0;
+    std::vector<std::string> home_comps;
+    if (!parse_absolute_drive_path(home_utf8, home_drive, home_comps))
+        return false;
+    if (target.drive != home_drive || !path_inside_components(target.comps, home_comps))
+        return false;
+    if (target.comps.size() <= home_comps.size())
+        return false;
+    const std::string &first = target.comps[home_comps.size()];
+    if (first == "sessions")
+        return true;
+    return target.comps.size() == home_comps.size() + 1 && target.comps.back() == "config.yaml";
+}
+
+std::string read_session_key(const ReadPathInfo &target, const std::string &given_path) {
+    std::string key = "read:";
+    if (!target.empty()) {
+        key += (target.drive != 0 ? std::string(1, target.drive) : std::string("?"));
+        for (size_t i = 0; i < target.comps.size(); ++i) {
+            key += "\\";
+            key += target.comps[i];
+        }
+        return key;
+    }
+    return key + lower_ascii_copy(given_path);
 }
 
 // Mesaj nesnesinin "role" alanı (yoksa boş).
@@ -274,7 +467,16 @@ bool build_clean_message(const cJSON *o, cJSON *&out, std::string &why) {
             why = "tool_calls dizi değil";
             return false;
         }
-        std::vector<std::string> seen_ids;
+        // R27-U2: tek mesajda tool_call tavanı (canlı akış accumulator'ı ile aynı
+        // 64). Tavan üstü el yapımı/bulalı geçmiş fail-closed reddedilir; ayrıca
+        // kimlik araması set ile O(log n) (eski doğrusal tarama kuadratikti).
+        if ((size_t)cJSON_GetArraySize(tool_calls) > StreamAccumulator::kMaxToolCalls) {
+            why = "tool_calls sayısı üst sınırı (" +
+                  std::to_string((unsigned long long)StreamAccumulator::kMaxToolCalls) +
+                  ") aşıyor";
+            return false;
+        }
+        std::set<std::string> seen_ids;
         for (const cJSON *tc = tool_calls->child; tc != 0; tc = tc->next) {
             if (!cJSON_IsObject(tc)) {
                 why = "tool_calls girdisi nesne değil";
@@ -286,13 +488,10 @@ bool build_clean_message(const cJSON *o, cJSON *&out, std::string &why) {
                 return false;
             }
             const std::string cid(id->valuestring);
-            for (size_t k = 0; k < seen_ids.size(); ++k) {
-                if (seen_ids[k] == cid) {
-                    why = "tool_calls kimliği kendi içinde tekrar ediyor";
-                    return false;
-                }
+            if (!seen_ids.insert(cid).second) {
+                why = "tool_calls kimliği kendi içinde tekrar ediyor";
+                return false;
             }
-            seen_ids.push_back(cid);
             const cJSON *type = cJSON_GetObjectItemCaseSensitive(tc, "type");
             if (type != 0 && (!cJSON_IsString(type) || type->valuestring == 0 ||
                               std::string(type->valuestring) != "function")) {
@@ -589,6 +788,31 @@ struct AgentSession::Impl {
         return "cmd:" + command;
     }
 
+    // Onay sorusu ortak yolu (R27-U8 fail-closed): oturum anahtarı daha önce
+    // onaylanmışsa sorulmadan geç; geri çağrı yoksa reddet; yalnız Yes/Session
+    // çalıştırır, No ve bilinmeyen her değer reddeder.
+    bool ask_gate(const std::string &name, const std::string &summary, const std::string &reason,
+                  const std::string &session_key, std::string &skip_result) {
+        if (!session_key.empty() && session_approved(session_key))
+            return true;
+        if (!ui.ask_approval) {
+            skip_result = error_result("denied by user");
+            return false;
+        }
+        const ApprovalAnswer ans = ui.ask_approval(name, summary, reason);
+        switch (ans) {
+        case ApprovalAnswer::Yes:
+            return true;
+        case ApprovalAnswer::Session:
+            remember_session(session_key);
+            return true;
+        case ApprovalAnswer::No:
+        default:
+            skip_result = error_result("denied by user");
+            return false;
+        }
+    }
+
     // Arac kapisindan gecirir. true: calistir; false: calistirma, skip_result dolu.
     // Karar nedenleri brief 4'te sabittir.
     bool gate(const std::string &name, const std::string &args_json, const ApprovalResult &ar,
@@ -605,46 +829,31 @@ struct AgentSession::Impl {
                 skip_result = error_result("blocked by policy: " + ar.reason);
                 return false;
             }
-            if (v == Verdict::Ask && !session_approved(terminal_key(ar, command))) {
-                ApprovalAnswer ans = ApprovalAnswer::No;
-                if (ui.ask_approval)
-                    ans = ui.ask_approval(name, command, ar.reason);
-                if (ans == ApprovalAnswer::No) {
-                    skip_result = error_result("denied by user");
-                    return false;
-                }
-                if (ans == ApprovalAnswer::Session)
-                    remember_session(terminal_key(ar, command));
-            }
+            if (v == Verdict::Ask)
+                return ask_gate(name, command, ar.reason, terminal_key(ar, command), skip_result);
             return true;
         }
 
         if (is_write) {
             if (mode == ApprovalMode::Yolo)
                 return true;
-            // Argumanlar okunamazsa kapi soru sormaz; araci calistirip aracin kendi
-            // acik hatasini dondurmesi saglanir (bos onay sorusu uretilmez).
+            // R27-U8: argümanda path/content okunamıyorsa kapı fail-closed reddeder;
+            // sormadan çalıştırmak (eski davranış) sözleşme gereği yok.
             std::string path;
             std::string content;
-            if (!args_string(args_json, "path", path) || !args_string(args_json, "content", content))
-                return true;
+            if (!args_string(args_json, "path", path) ||
+                !args_string(args_json, "content", content)) {
+                skip_result = error_result(std::string(L(
+                    "invalid write arguments (path/content strings required)",
+                    "geçersiz yazma argümanı (path/content string gerekli)")));
+                return false;
+            }
             // r27-O1: "oturum boyunca" yalniz AYNI yola gecerlidir; tek bir cevap
             // oturumdaki tum dosya yazmalarini (.env, config.yaml ...) acmaz.
             const std::string wkey = "write:" + path;
-            if (session_approved(wkey))
-                return true;
             const std::string summary =
                 path + " (" + std::to_string((unsigned long long)content.size()) + " bayt)";
-            ApprovalAnswer ans = ApprovalAnswer::No;
-            if (ui.ask_approval)
-                ans = ui.ask_approval(name, summary, "dosya yazma");
-            if (ans == ApprovalAnswer::No) {
-                skip_result = error_result("denied by user");
-                return false;
-            }
-            if (ans == ApprovalAnswer::Session)
-                remember_session(wkey);
-            return true;
+            return ask_gate(name, summary, "dosya yazma", wkey, skip_result);
         }
 
         if (is_memory) {
@@ -662,21 +871,43 @@ struct AgentSession::Impl {
             }
             // r27-O1: oturum onayi yalniz birebir ayni hafiza islemine gecerlidir.
             const std::string mkey = "mem:" + summary;
-            if (session_approved(mkey))
-                return true;
-            ApprovalAnswer ans = ApprovalAnswer::No;
-            if (ui.ask_approval)
-                ans = ui.ask_approval(name, summary, "kalıcı hafızaya yazma");
-            if (ans == ApprovalAnswer::No) {
-                skip_result = error_result("denied by user");
-                return false;
-            }
-            if (ans == ApprovalAnswer::Session)
-                remember_session(mkey);
-            return true;
+            return ask_gate(name, summary, "kalıcı hafızaya yazma", mkey, skip_result);
         }
 
-        // read_file / list_dir / skills_list / skill_view: her modda Allow.
+        if (name == "read_file" || name == "list_dir") {
+            // R27-O3: terminalde onay isteyen hassas/cwd-disi okuma, read_file ile
+            // onaysiz gecemez. YOLO bugunku davranisini korur; Normal ve bilinmeyen
+            // her mod (Plan benzeri degerler dahil) kapidan gecer. Oturum onayi
+            // yol bazlidir (write ile ayni daraltma; bkz. ask_gate anahtari).
+            if (mode == ApprovalMode::Yolo)
+                return true;
+            std::string rpath;
+            if (!args_string(args_json, "path", rpath) || rpath.empty()) {
+                skip_result = error_result(std::string(L("invalid read path argument",
+                                                         "geçersiz okuma yolu argümanı")));
+                return false;
+            }
+            const ReadPathInfo target = resolve_read_target(cfg.tool_ctx.cwd_utf8, rpath);
+            bool inside_cwd = false;
+            if (target.valid) {
+                char cwd_drive = 0;
+                std::vector<std::string> cwd_comps;
+                if (parse_absolute_drive_path(cfg.tool_ctx.cwd_utf8, cwd_drive, cwd_comps) &&
+                    target.drive == cwd_drive)
+                    inside_cwd = path_inside_components(target.comps, cwd_comps);
+            }
+            const bool sensitive = target.network || !target.valid || !inside_cwd ||
+                                   read_basename_sensitive(target.basename()) ||
+                                   read_home_sensitive(target, memory_tool_get_home());
+            if (!sensitive)
+                return true;
+            const std::string reason = std::string(
+                L("sensitive file read / outside working folder",
+                  "hassas dosya okuma / çalışma klasörü dışı"));
+            return ask_gate(name, rpath, reason, read_session_key(target, rpath), skip_result);
+        }
+
+        // skills_list / skill_view: her modda Allow.
         return true;
     }
 
@@ -1030,7 +1261,10 @@ struct AgentSession::Impl {
         // reddedilir; açık kimlik kapanmadan yeni mesaj gelirse o assistant ve sonrası
         // kırpılır (yarım tur).
         size_t keep = clean.size();
-        std::vector<std::string> pending;
+        // R27-U2: pending set ile O(log n) bulanır/silinir (doğrusal tarama +
+        // vektör erase kuadratikti). Kimlikler tek mesajda zaten benzersiz
+        // (build_clean_message seen_ids), set semantiği birebir korunur.
+        std::set<std::string> pending;
         size_t call_start = 0;
         for (size_t i = 0; i < clean.size(); ++i) {
             const std::string r = message_role_of(clean[i]);
@@ -1039,21 +1273,15 @@ struct AgentSession::Impl {
                 const std::string id = (cJSON_IsString(cid) && cid->valuestring != 0)
                                            ? std::string(cid->valuestring)
                                            : std::string();
-                size_t hit = pending.size();
-                for (size_t k = 0; k < pending.size(); ++k) {
-                    if (pending[k] == id) {
-                        hit = k;
-                        break;
-                    }
-                }
-                if (hit == pending.size()) {
+                const std::set<std::string>::iterator hit = pending.find(id);
+                if (hit == pending.end()) {
                     error = "geçersiz mesaj #" + std::to_string((long long)(i + 1)) +
                             ": karşılığı olmayan (yetim) tool mesajı";
                     for (size_t k = 0; k < clean.size(); ++k)
                         cJSON_Delete(clean[k]);
                     return false;
                 }
-                pending.erase(pending.begin() + (ptrdiff_t)hit);
+                pending.erase(hit);
                 continue;
             }
             if (!pending.empty()) {
@@ -1068,7 +1296,7 @@ struct AgentSession::Impl {
                     for (const cJSON *it = tc->child; it != 0; it = it->next) {
                         const cJSON *id = cJSON_GetObjectItemCaseSensitive(it, "id");
                         if (cJSON_IsString(id) && id->valuestring != 0)
-                            pending.push_back(std::string(id->valuestring));
+                            pending.insert(std::string(id->valuestring));
                     }
                 }
             }

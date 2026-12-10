@@ -9,6 +9,7 @@
 #   3. strip (ikili zaten strip'liyse atlanir).
 #   4. dist/rasat-v<surum>-win32/ : rasat.exe + skills\ + README.md + LICENSE + NOTICE.md
 #      (eksik belge UYARI uretir, paketi durdurmaz; skills\ yoksa HATA).
+#      Kopyadan once skills agaci reparse/hassas ad icin taranir (R27-U3).
 #   5. dist/rasat-v<surum>-win32.zip (zip yoksa Python zipfile).
 #   6. dist/SHA256SUMS.txt (exe + zip).
 #
@@ -79,6 +80,53 @@ VER="$(printf '%s\n' "$ver_line" | awk '{print $2}')"
 PKG="rasat-v$VER-win32"
 DIST="dist/$PKG"
 ZIP="dist/$PKG.zip"
+
+# --- 3.5. skills agaci denetimi (R27-U3) ------------------------------------------
+# Kopyadan ONCE: skills/ agacinda reparse noktasi/junction ve hassas ad
+# (.env*, *.pem, *.key, id_rsa*, credentials*, secrets*; buyuk/kucuk harf
+# duyarsiz) taranir; bulunursa paket uretilmez. Temiz agacta cikti degismez.
+echo "== skills denetimi (reparse + hassas ad) =="
+"$PYTHON" - "$ROOT/skills" <<'PY'
+import os, sys
+root = sys.argv[1]
+FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+
+def is_reparse(path):
+    if os.path.islink(path):
+        return True
+    try:
+        return bool(os.lstat(path).st_file_attributes & FILE_ATTRIBUTE_REPARSE_POINT)
+    except AttributeError:
+        return False
+
+def is_sensitive(name):
+    low = name.lower()
+    return (low.startswith(".env") or low.endswith(".pem") or low.endswith(".key")
+            or low.startswith("id_rsa") or low.startswith("credentials")
+            or low.startswith("secrets"))
+
+bad = []
+for dirpath, dirnames, filenames in os.walk(root):
+    for name in dirnames + filenames:
+        path = os.path.join(dirpath, name)
+        rel = os.path.relpath(path, root)
+        if is_reparse(path):
+            bad.append("reparse/junction: " + rel)
+        elif is_sensitive(name):
+            bad.append("hassas ad: " + rel)
+if bad:
+    for line in sorted(bad):
+        print("HATA: skills denetimi: " + line)
+    sys.exit(1)
+print("skills denetimi temiz")
+PY
+# Ek guvence: MSYS find ile symlink birakilan baglantilar (junctionlari Python yakalar).
+link_hits="$(find "$ROOT/skills" -type l -print 2>/dev/null || true)"
+if [ -n "$link_hits" ]; then
+    echo "HATA: skills agacinda symlink bulundu:"
+    printf '%s\n' "$link_hits"
+    exit 1
+fi
 
 # --- 4. paket dizini -------------------------------------------------------------
 echo "== [4/6] paket: $DIST =="

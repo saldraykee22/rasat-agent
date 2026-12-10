@@ -196,6 +196,19 @@ void test_resolver_priority(const std::string &exe, const std::string &env_home,
     set_env_utf8("\\\\?\\C:\\ev");
     CHECK(!rasat::fs_resolve_home(std::string(), out, err));
 
+    // R27-U9: exe-yani varsayilan ev de AYNI aday dogrulamasindan gecer
+    // (UNC/\\?\ reddi seam uzerinden dogrudan sinanir; exe klasoru gercekten
+    // UNC'de olsaydi da ayni yoldan reddedilirdi).
+    CHECK(!rasat::fs_validate_home_candidate("\\\\srv\\share\\ev", out, err));
+    CHECK_STR(out, "");
+    CHECK(err.find("UNC") != std::string::npos);
+    CHECK(!rasat::fs_validate_home_candidate("\\\\?\\C:\\ev", out, err));
+    CHECK_STR(out, "");
+    CHECK(!err.empty());
+    CHECK(!rasat::fs_validate_home_candidate("goreli\\ev", out, err));
+    CHECK(rasat::fs_validate_home_candidate("C:\\ev\\alt\\", out, err));
+    CHECK_STR(out, "C:\\ev\\alt");
+
     // RASAT_HOME yok -> exe yani.
     set_env_utf8("");
     CHECK(rasat::fs_resolve_home(std::string(), out, err));
