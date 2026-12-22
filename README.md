@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version 0.1.1 beta" src="https://img.shields.io/badge/version-0.1.1--beta-e8b662">
+  <img alt="Version 0.1.2 beta" src="https://img.shields.io/badge/version-0.1.2--beta-e8b662">
   <img alt="Windows XP SP3 and newer" src="https://img.shields.io/badge/Windows-XP%20SP3%2B-1f3a68">
   <img alt="Single 1.5 MB executable" src="https://img.shields.io/badge/size-1.5%20MB-2d6a4f">
   <img alt="No dependencies" src="https://img.shields.io/badge/dependencies-none-2d6a4f">
@@ -28,7 +28,7 @@ brings its own TLS stack, and stores memory, skills and sessions in the file for
 Nous Research's **Hermes Agent**, so an existing Hermes home
 folder can be pointed at it.
 
-> **Status:** `v0.1.1-beta`. The interface speaks **English and Turkish** and follows your
+> **Status:** `v0.1.2-beta`. The interface speaks **English and Turkish** and follows your
 > Windows display language by default. See [Known limitations](#known-limitations).
 
 ## Contents
@@ -65,12 +65,12 @@ folder can be pointed at it.
 
 ## Download and verify
 
-Download `rasat-v0.1.1-beta-win32.zip` and `SHA256SUMS.txt` from the
+Download `rasat-v0.1.2-beta-win32.zip` and `SHA256SUMS.txt` from the
 [Releases](../../releases) page. Verify both the archive and the executable with the
 tool that ships with Windows:
 
 ```bat
-certutil -hashfile rasat-v0.1.1-beta-win32.zip SHA256
+certutil -hashfile rasat-v0.1.2-beta-win32.zip SHA256
 certutil -hashfile rasat.exe SHA256
 ```
 

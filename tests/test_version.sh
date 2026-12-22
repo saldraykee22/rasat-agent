@@ -25,7 +25,7 @@ fail=0
 ok() { pass=$((pass + 1)); }
 no() { fail=$((fail + 1)); echo "FAIL: $1"; }
 
-VERSION_EXPECTED="0.1.1-beta"
+VERSION_EXPECTED="0.1.2-beta"
 VERSION="$(sed -n 's/.*kAppVersion\[\] = "\(.*\)";.*/\1/p' src/app/app_common.cpp | head -1)"
 if [ "$VERSION" != "$VERSION_EXPECTED" ]; then
     no "kaynak surum dizgesi '$VERSION' (beklenen '$VERSION_EXPECTED')"

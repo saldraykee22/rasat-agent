@@ -1347,6 +1347,21 @@ void test_r18_read_secret_hardening() {
     }
 }
 
+// Bu test dosyasi tarama suresi esiklerini duvar saatiyle degil iplik CPU zamaniyla
+// olcer: paralel yuk/derleme kosusunda surec askiya alininca duvar saati sisar,
+// CPU zamani ise tarama isinin gercek maliyetini yansitir.
+unsigned long long thread_cpu_ms() {
+    FILETIME creation, exit_time, kernel, user;
+    if (!GetThreadTimes(GetCurrentThread(), &creation, &exit_time, &kernel, &user))
+        return 0;
+    ULARGE_INTEGER k, u;
+    k.LowPart = kernel.dwLowDateTime;
+    k.HighPart = kernel.dwHighDateTime;
+    u.LowPart = user.dwLowDateTime;
+    u.HighPart = user.dwHighDateTime;
+    return (k.QuadPart + u.QuadPart) / 10000ULL;  // 100ns -> ms
+}
+
 // R20-O01 / R20-O02: Windows cmd.exe ve PowerShell buyuk/kucuk harf duyarsizdir;
 // satir basindaki `Type`/`Copy`/`Gc` gibi cümle-bicimi buyuk harf komutlar da
 // gercek komuttur (aygit/cikti adlari `nul`/`con`/`out`/`tmp` ve saf komutlar
@@ -1461,18 +1476,22 @@ void test_r20_read_secret_gate() {
     }
     // (5) R20-O02: tek satirda tekrarlayan komut sozcugu dogrusal zamanda taranir
     // (`read_secret_cmd_at_line_start` satir basina kadar geri taramaz, pencere aramasi
-    // 512 baytta kesilir). Hedef (XP SP3, -Os): 1 MB <= 100 ms; test esigi 2000 ms.
+    // 512 baytta kesilir). Hedef (XP SP3, -Os): 1 MB <= 100 ms; esik iplik CPU
+    // zamaniyla olculur (duvar saati yuk altinda sisiyordu). 3 paralel kopyada
+    // olculen en yuksek CPU suresi ~1.6 sn, agir CPU cekismesinde ~2.5 sn;
+    // esik 4000 ms (eski O(n^2) davranisi ~430 s oldugu icin ayirt edici).
+
     {
         std::string s;
         s.reserve(1024 * 1024 + 32);
         while (s.size() < 1024 * 1024)
             s += "foo cat ";
-        const DWORD t0 = GetTickCount();
+        const unsigned long long t0 = thread_cpu_ms();
         const std::vector<std::string> f = rasat::scan_memory_threats(s);
-        const DWORD ms = GetTickCount() - t0;
-        std::printf("  R20-O02: \"foo cat \" 1MB in_len=%u ms=%lu findings=%u\n",
+        const unsigned long long ms = thread_cpu_ms() - t0;
+        std::printf("  R20-O02: \"foo cat \" 1MB in_len=%u cpu_ms=%lu findings=%u\n",
                     (unsigned)s.size(), (unsigned long)ms, (unsigned)f.size());
-        CHECK(ms <= 2000);
+        CHECK(ms <= 4000);
         CHECK(f.empty());
     }
     {
@@ -1480,12 +1499,12 @@ void test_r20_read_secret_gate() {
         s.reserve(1024 * 1024 + 32);
         while (s.size() < 1024 * 1024)
             s += ".env.example ";
-        const DWORD t0 = GetTickCount();
+        const unsigned long long t0 = thread_cpu_ms();
         const std::vector<std::string> f = rasat::scan_memory_threats(s);
-        const DWORD ms = GetTickCount() - t0;
-        std::printf("  R20-O02: \"cat .env.example \" 1MB in_len=%u ms=%lu findings=%u\n",
+        const unsigned long long ms = thread_cpu_ms() - t0;
+        std::printf("  R20-O02: \"cat .env.example \" 1MB in_len=%u cpu_ms=%lu findings=%u\n",
                     (unsigned)s.size(), (unsigned long)ms, (unsigned)f.size());
-        CHECK(ms <= 2000);
+        CHECK(ms <= 4000);
         CHECK(f.empty());
     }
 }
@@ -1635,19 +1654,20 @@ void test_r21_read_secret_gate() {
 
     // (6) R21-O02: 1 MB patolojik HTML girdisi dogrusal zamanda taranir (taban
     // 5cdc6a5: 80K `<!--` = 2891 ms, 1 MB = ~430 s TAHMIN). Hedef (XP SP3, -Os):
-    // 1 MB <= 100 ms; olculen alt sinir tum tarama icin ~800 ms/MB oldugundan test
-    // esigi 2000 ms'dir; sinir dogrusalliktir (80K -> 1 MB olcegi ~13x).
+    // 1 MB <= 100 ms; olculen alt sinir tum tarama icin ~800 ms/MB oldugundan esik
+    // iplik CPU zamaniyla 4000 ms'dir (yuk altinda duvar saati sisiyordu); sinir
+    // dogrusalliktir (80K -> 1 MB olcegi ~13x).
     {
         std::string s;
         s.reserve(1024 * 1024 + 32);
         while (s.size() < 1024 * 1024)
             s += "<!--";
-        const DWORD t0 = GetTickCount();
+        const unsigned long long t0 = thread_cpu_ms();
         const std::vector<std::string> f = rasat::scan_memory_threats(s);
-        const DWORD ms = GetTickCount() - t0;
-        std::printf("  R21-O02: \"<!--\" 1MB in_len=%u ms=%lu findings=%u\n", (unsigned)s.size(),
-                    (unsigned long)ms, (unsigned)f.size());
-        CHECK(ms <= 2000);
+        const unsigned long long ms = thread_cpu_ms() - t0;
+        std::printf("  R21-O02: \"<!--\" 1MB in_len=%u cpu_ms=%lu findings=%u\n",
+                    (unsigned)s.size(), (unsigned long)ms, (unsigned)f.size());
+        CHECK(ms <= 4000);
         CHECK(f.empty());
     }
     {
@@ -1655,12 +1675,12 @@ void test_r21_read_secret_gate() {
         s.reserve(1024 * 1024 + 32);
         while (s.size() < 1024 * 1024)
             s += "<div style=\"";
-        const DWORD t0 = GetTickCount();
+        const unsigned long long t0 = thread_cpu_ms();
         const std::vector<std::string> f = rasat::scan_memory_threats(s);
-        const DWORD ms = GetTickCount() - t0;
-        std::printf("  R21-O02: \"<div style=\\\"\" 1MB in_len=%u ms=%lu findings=%u\n",
+        const unsigned long long ms = thread_cpu_ms() - t0;
+        std::printf("  R21-O02: \"<div style=\\\"\" 1MB in_len=%u cpu_ms=%lu findings=%u\n",
                     (unsigned)s.size(), (unsigned long)ms, (unsigned)f.size());
-        CHECK(ms <= 2000);
+        CHECK(ms <= 4000);
         CHECK(f.empty());
     }
     {
@@ -1669,11 +1689,11 @@ void test_r21_read_secret_gate() {
         s.reserve(80 * 1024 + 32);
         while (s.size() < 80 * 1024)
             s += "<!--";
-        const DWORD t0 = GetTickCount();
+        const unsigned long long t0 = thread_cpu_ms();
         const std::vector<std::string> f = rasat::scan_memory_threats(s);
-        const DWORD ms = GetTickCount() - t0;
-        std::printf("  R21-O02: \"<!--\" 80K in_len=%u ms=%lu findings=%u\n", (unsigned)s.size(),
-                    (unsigned long)ms, (unsigned)f.size());
+        const unsigned long long ms = thread_cpu_ms() - t0;
+        std::printf("  R21-O02: \"<!--\" 80K in_len=%u cpu_ms=%lu findings=%u\n",
+                    (unsigned)s.size(), (unsigned long)ms, (unsigned)f.size());
         CHECK(ms <= 500);
     }
 

@@ -30,6 +30,7 @@
 #include "gui/composer_model.h"
 #include "gui/focus_order.h"
 #include "gui/layout_widths.h"
+#include "gui/resume_helpers.h"
 #include "gui/sidebar.h"
 #include "gui/theme.h"
 #include "gui/transcript_model.h"
@@ -327,6 +328,8 @@ struct MainWindowState {
     unsigned long pending_approval_gen;
     StreamSanitizer turn_utf8_buf;
 
+    // v0.1.1: /resume durum degisikligi yalniz bu is parcaciginda (UI thread) yapilir.
+    DWORD ui_thread_id;
     HANDLE worker_thread;
     ConnTestJob *active_conn_job;
     ModelsJob *active_models_job;
@@ -369,6 +372,7 @@ struct MainWindowState {
           turn_start_tick(0),
           cancel_requested(false),
           pending_approval_gen(0),
+          ui_thread_id(0),
           worker_thread(NULL),
           active_conn_job(nullptr),
           active_models_job(nullptr),
@@ -710,23 +714,6 @@ void flush_stream_text(MainWindowState *st) {
     st->model.finalize_assistant_stream();
 }
 
-std::vector<SuggestionEntry> make_suggestion_entries() {
-    std::vector<SuggestionEntry> out;
-    const std::vector<SlashCommandInfo> cmds = slash_commands();
-    for (size_t i = 0; i < cmds.size(); ++i) {
-        SuggestionEntry e;
-        e.name = cmds[i].name;
-        e.description = cmds[i].description;
-        e.takes_arg = cmds[i].name == "/model" || cmds[i].name == "/provider" ||
-                      cmds[i].name == "/effort" || cmds[i].name == "/cwd" ||
-                      cmds[i].name == "/yolo" || cmds[i].name == "/resume" ||
-                      cmds[i].name == "/devam";
-        e.aliases = cmds[i].aliases;
-        out.push_back(e);
-    }
-    return out;
-}
-
 // v1-i18n: dil ayarlardan degistiginde olusturulmus tum sabit metinleri tazeler
 // (baslik, dugmeler, menuler, kenar cubugu, onay dugmeleri, durum cubugu,
 // oneri listesi). Uygulanmazsa en gec yeniden acilista dil degisimi gecerli olur.
@@ -748,7 +735,7 @@ void refresh_static_texts(MainWindowState *st) {
     SetWindowTextW(st->h_lbl_effort,
                    to_wide_ui(L("Reasoning:", "D\xC3\xBC\xC5\x9F\xC3\xBCnme:")).c_str());
     populate_effort_combo(st);
-    st->suggest.set_entries(make_suggestion_entries());
+    st->suggest.set_entries(gui_suggestion_entries());
 
     if (st->h_menu != NULL) {
         auto set_top = [&](int pos, const char *txt) {
@@ -1653,23 +1640,66 @@ void on_new_session(MainWindowState *st) {
     SetFocus(st->h_composer);
 }
 
-void on_session_selected(MainWindowState *st) {
-    if (st == nullptr || st->turn_running)
-        return;
-    const SessionSummary *sel = st->sidebar.selected_session();
-    if (sel == nullptr)
-        return;
-    if (sel->id == st->sidebar.active_session_id)
-        return;
+// v0.1.1: GUI oturum sürdürme yolu — hem kenar çubuğu seçimi hem de /resume
+// <n|kimlik> slash komutu bu tek yolu kullanır. Durum değişikliği yalnız UI iş
+// parçacığında ve ajan turu çalışmıyorken yapılır (ajan iş parçacığıyla yarış yok).
+bool resume_session_in_window(MainWindowState *st, const std::string &session_id,
+                              const std::string &title_hint, std::string &err) {
+    err.clear();
+    if (st == nullptr)
+        return false;
+    if (st->ui_thread_id != 0 && GetCurrentThreadId() != st->ui_thread_id) {
+        err = L("session resume must run on the UI thread",
+                "oturum s\xC3\xBCrd\xC3\xBCrme yaln\xC4\xB1z aray\xC3\xBCz i\xC5\x9F "
+                "par\xC3\xA7" "ac\xC4\xB1\xC4\x9F\xC4\xB1nda yap\xC4\xB1labilir");
+        return false;
+    }
+    if (st->turn_running) {
+        err = resume_block_reason(true);
+        return false;
+    }
+    if (!session_id.empty() && session_id == st->sidebar.active_session_id) {
+        if (st->h_composer != NULL && IsWindowEnabled(st->h_composer))
+            SetFocus(st->h_composer);
+        return true;
+    }
 
+    std::string title = title_hint;
+    if (title.empty()) {
+        for (size_t i = 0; i < st->sidebar.sessions.size(); ++i) {
+            if (st->sidebar.sessions[i].id == session_id) {
+                title = st->sidebar.sessions[i].title;
+                break;
+            }
+        }
+    }
     if (st->preview_mode) {
-        st->sidebar.active_session_id = sel->id;
-        st->session_title = sel->title;
+        if (title.empty()) {
+            err = L("session not found", "oturum bulunamad\xC4\xB1");
+            return false;
+        }
+        st->sidebar.active_session_id = session_id;
+        st->session_title = title;
         update_window_title(st);
         if (st->h_composer != NULL)
             SetFocus(st->h_composer); // r20-U4: oturum seçiminden sonra composer'a dön
-        return;
+        return true;
     }
+
+    if (title.empty()) {
+        std::vector<SessionSummary> list;
+        std::string lerr;
+        if (list_sessions(st->target, 200, list, lerr)) {
+            for (size_t i = 0; i < list.size(); ++i) {
+                if (list[i].id == session_id) {
+                    title = list[i].title;
+                    break;
+                }
+            }
+        }
+    }
+    if (title.empty())
+        title = session_id;
 
     AgentConfig cfg;
     cfg.model = st->target.cfg.model;
@@ -1681,31 +1711,23 @@ void on_session_selected(MainWindowState *st) {
     AgentUi ui = make_worker_ui(st->hwnd, &st->gate);
     std::vector<std::string> notes;
     std::vector<std::string> history;
-    std::string err;
-    if (!setup_resumed_session(st->target, st->cwd_utf8, sel->id, cfg, ui, notes, history, err)) {
-        st->model.add_warning(
-            std::string(L("Warning: the session could not be opened: ",
-                          "Uyar\xC4\xB1: oturum a\xC3\xA7\xC4\xB1lamad\xC4\xB1: ")) +
-            sanitize_output(err));
-        st->transcript.sync_layout(true);
-        return;
-    }
+    if (!setup_resumed_session(st->target, st->cwd_utf8, session_id, cfg, ui, notes, history,
+                               err))
+        return false;
 
     ChatTransport transport = make_https_provider_transport(st->target.cfg, st->target.ca_path);
     std::unique_ptr<AgentSession> resumed(new AgentSession(cfg, transport, ui));
     std::string rerr;
     if (!resumed->restore_history(history, rerr)) {
-        st->model.add_warning(
-            std::string(L("Warning: session history could not be loaded: ",
-                          "Uyar\xC4\xB1: oturum ge\xC3\xA7mi\xC5\x9Fi y\xC3\xBCklenemedi: ")) +
-            sanitize_output(rerr));
-        st->transcript.sync_layout(true);
-        return;
+        err = std::string(L("session history could not be loaded: ",
+                            "oturum ge\xC3\xA7mi\xC5\x9Fi y\xC3\xBCklenemedi: ")) +
+              sanitize_output(rerr);
+        return false;
     }
 
     st->session = std::move(resumed);
-    st->sidebar.active_session_id = sel->id;
-    st->session_title = sel->title;
+    st->sidebar.active_session_id = session_id;
+    st->session_title = title;
     st->last_prompt_tokens = 0;
     st->turn_utf8_buf.clear();
     // v0.1: düşünme seviyesi oturum tercihi sürdürmede de geçerli olsun.
@@ -1715,12 +1737,34 @@ void on_session_selected(MainWindowState *st) {
     st->model.populate_from_api_history(api_history_items(st->session->messages_json()));
     for (size_t i = 0; i < notes.size(); ++i)
         st->model.add_warning("! " + sanitize_output(notes[i]));
+    refresh_sessions_list(st);
     update_window_title(st);
     st->transcript.sync_layout(true);
     update_status_bar(st);
     // r20-U4: oturum seçimi/yüklemeden sonra odak composer'da kalır.
     if (st->h_composer != NULL && IsWindowEnabled(st->h_composer))
         SetFocus(st->h_composer);
+    return true;
+}
+
+void on_session_selected(MainWindowState *st) {
+    if (st == nullptr || st->turn_running)
+        return;
+    const SessionSummary *sel = st->sidebar.selected_session();
+    if (sel == nullptr)
+        return;
+    if (sel->id == st->sidebar.active_session_id)
+        return;
+
+    std::string err;
+    if (!resume_session_in_window(st, sel->id, sel->title, err)) {
+        st->model.add_warning(
+            std::string(L("Warning: the session could not be opened: ",
+                          "Uyar\xC4\xB1: oturum a\xC3\xA7\xC4\xB1lamad\xC4\xB1: ")) +
+            sanitize_output(err));
+        st->transcript.sync_layout(true);
+        return;
+    }
 }
 
 void on_send_clicked(MainWindowState *st) {
@@ -2096,6 +2140,30 @@ SlashHooks make_slash_hooks(MainWindowState *st) {
         pr.detail = L("testing in the background\xE2\x80\xA6", "arka planda test ediliyor\xE2\x80\xA6");
         return pr;
     };
+    // v0.1.1: /resume (/devam) — GUI oturum listesi + sürdürme. Tur sürerken slash
+    // katmanı komutu nedenle reddeder; liste/sürdürme yalnız UI iş parçacığında
+    // çağrılır, durum değişikliği resume_session_in_window içinde kalır.
+    hooks.resume_block_reason = [st]() { return resume_block_reason(st->turn_running); };
+    hooks.list_sessions = [st](std::vector<SlashSessionInfo> &out, std::string &err) -> bool {
+        if (st->ui_thread_id != 0 && GetCurrentThreadId() != st->ui_thread_id) {
+            err = L("the session list must be read on the UI thread",
+                    "oturum listesi yaln\xC4\xB1z aray\xC3\xBCz i\xC5\x9F "
+                    "par\xC3\xA7" "ac\xC4\xB1\xC4\x9F\xC4\xB1nda okunabilir");
+            return false;
+        }
+        if (st->preview_mode) {
+            out = slash_session_infos_from_summaries(st->sidebar.sessions);
+            return true;
+        }
+        std::vector<SessionSummary> list;
+        if (!list_sessions(st->target, 20, list, err))
+            return false;
+        out = slash_session_infos_from_summaries(list);
+        return true;
+    };
+    hooks.resume_session = [st](const std::string &id, std::string &err) -> bool {
+        return resume_session_in_window(st, id, std::string(), err);
+    };
     return hooks;
 }
 
@@ -2170,6 +2238,8 @@ void handle_slash_command(MainWindowState *st, const std::string &line) {
                                  L(" (new session)", " (yeni oturum)"));
         }
         break;
+    case SlashAction::ResumeSession:
+        break; // oturum değişimi hooks.resume_session içinde yapıldı
     case SlashAction::ExitChat:
         st->model.add_notice(
             L("exit is CLI-only (/exit); close the window instead",
@@ -2571,7 +2641,7 @@ bool create_controls(HWND hwnd, MainWindowState *st) {
                        static_cast<LONG>(reinterpret_cast<LONG_PTR>(composer_subclass_proc)))));
 
     populate_model_combo(st);
-    st->suggest.set_entries(make_suggestion_entries());
+    st->suggest.set_entries(gui_suggestion_entries());
     populate_effort_combo(st);
     update_cwd_label(st);
     DragAcceptFiles(hwnd, TRUE);
@@ -3183,6 +3253,7 @@ int run_gui_ex(bool preview_mode) {
     }
 
     MainWindowState *st = new MainWindowState();
+    st->ui_thread_id = GetCurrentThreadId();
     st->preview_mode = preview_mode;
     st->target = target;
     st->ui_home = ui_home;

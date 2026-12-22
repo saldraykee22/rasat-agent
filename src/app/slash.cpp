@@ -205,6 +205,8 @@ std::vector<SlashCommandInfo> slash_commands() {
     const Entry kEntries[] = {
         {"/help", "/yardım", "show the command list", "komut listesini yaz"},
         {"/new", "/yeni", "clear history, start a new session", "geçmişi sil, yeni oturum"},
+        {"/resume", "/devam", "reopen a past session: /resume [n|id]",
+         "eski oturumu yeniden aç: /devam [n|kimlik]"},
         {"/stop", "/dur", "stop the running turn (Ctrl+C in the CLI)",
          "çalışan turu durdur (CLI'de Ctrl+C)"},
         {"/model", "/model", "show the active model / change it for this session: /model <name>",
@@ -220,8 +222,6 @@ std::vector<SlashCommandInfo> slash_commands() {
         {"/cwd", "/cwd", "show / change the tools' working folder: /cwd <path>",
          "araçların çalışma klasörünü yaz / değiştir: /cwd <yol>"},
         {"/test", "/test", "test the model connection", "model bağlantısını test et"},
-        {"/resume", "/devam", "reopen a past session (console): /resume [n|id]",
-         "eski oturumu yeniden aç (konsol): /devam [n|kimlik]"},
         {"/exit", "/çıkış", "exit (CLI only)", "çık (yalnız CLI)"},
     };
     const bool en = (current_lang() == Lang::En);
@@ -469,6 +469,13 @@ SlashResult execute_slash_command(const std::string &input, const SlashHooks &ho
     }
     if (cmd == "/resume" || cmd == "/devam") {
         const size_t kResumeListMax = 20;
+        if (hooks.resume_block_reason) {
+            const std::string reason = hooks.resume_block_reason();
+            if (!reason.empty()) {
+                result.lines.push_back(sanitize_output(reason));
+                return result;
+            }
+        }
         if (!hooks.list_sessions || !hooks.resume_session) {
             result.lines.push_back(L("resuming a session is not supported in this interface",
                                      "oturum sürdürme bu arayüzde desteklenmiyor"));

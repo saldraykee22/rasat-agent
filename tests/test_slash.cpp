@@ -16,6 +16,7 @@
 #include "core/agent_loop.h"
 #include "core/chat_transport.h"
 #include "core/text.h"
+#include "gui/resume_helpers.h"
 #include "platform/fs_win32.h"
 #include "test_junction.h"
 
@@ -135,6 +136,9 @@ struct FakeState {
     bool resume_ok = true;
     std::string resume_err;
     std::vector<std::string> resumed_ids;
+    // v0.1.1: GUI tur sürerken /resume engeli
+    bool turn_running = false;
+    int list_calls = 0;
 };
 
 static rasat::SlashHooks make_hooks(FakeState *f) {
@@ -187,6 +191,7 @@ static rasat::SlashHooks make_hooks(FakeState *f) {
     };
     if (f->resume_hooks) {
         h.list_sessions = [f](std::vector<rasat::SlashSessionInfo> &out, std::string &err) -> bool {
+            ++f->list_calls;
             if (!f->sessions_ok) {
                 err = f->sessions_err;
                 return false;
@@ -203,6 +208,7 @@ static rasat::SlashHooks make_hooks(FakeState *f) {
             return true;
         };
     }
+    h.resume_block_reason = [f]() { return rasat::resume_block_reason(f->turn_running); };
     return h;
 }
 
@@ -772,6 +778,80 @@ static void test_resume() {
         CHECK_CONTAINS(text, "/resume");
         CHECK_CONTAINS(text, "/devam");
     }
+    // v0.1.1: ajan turu surerken /resume (liste ve surdurme) nedenle reddedilir;
+    // hook'lara gidilmez, mevcut oturum degismez (GUI ajan is parcacigiyla yaris yok).
+    {
+        FakeState busy;
+        busy.cwd = g_root_utf8;
+        busy.turn_running = true;
+        busy.sessions.push_back(fake_session("0123456789abcdef", "ilk konu", 1796600000ULL));
+        const char *cmds[] = {"/resume", "/resume 1", "/devam 1", "/resume 0123456789abcdef"};
+        for (size_t i = 0; i < sizeof cmds / sizeof cmds[0]; ++i) {
+            const rasat::SlashResult r =
+                rasat::execute_slash_command(cmds[i], make_hooks(&busy));
+            CHECK(r.handled);
+            CHECK(r.action == rasat::SlashAction::None);
+            CHECK(busy.list_calls == 0);
+            CHECK(busy.resumed_ids.empty());
+            CHECK_CONTAINS(join_lines(r.lines), "ajan çalışırken");
+        }
+        // Engel kalkinca ayni komut normal calisir.
+        busy.turn_running = false;
+        const rasat::SlashResult r = rasat::execute_slash_command("/resume 1", make_hooks(&busy));
+        CHECK(r.action == rasat::SlashAction::ResumeSession);
+        CHECK(busy.list_calls == 1);
+        CHECK(busy.resumed_ids.size() == 1);
+    }
+}
+
+static void test_gui_resume_helpers() {
+    // SessionSummary -> SlashSessionInfo donusumu (GUI arsiv hook'u).
+    std::vector<rasat::SessionSummary> summaries;
+    rasat::SessionSummary s;
+    s.id = "0123456789abcdef";
+    s.title = "ilk konu";
+    s.modified_unix = 1796600000ULL;
+    s.message_count = 7;
+    summaries.push_back(s);
+    const std::vector<rasat::SlashSessionInfo> infos =
+        rasat::slash_session_infos_from_summaries(summaries);
+    CHECK(infos.size() == 1);
+    CHECK(infos[0].id == "0123456789abcdef");
+    CHECK(infos[0].title == "ilk konu");
+    CHECK(infos[0].modified_unix == 1796600000ULL);
+    CHECK(infos[0].message_count == 7);
+
+    // Engel nedeni: tur yokken bos, tur surerken dolu (TR/EN L deseni).
+    CHECK(rasat::resume_block_reason(false).empty());
+    CHECK(!rasat::resume_block_reason(true).empty());
+    const rasat::Lang prev_lang = rasat::current_lang();
+    rasat::set_lang(rasat::Lang::En);
+    const std::string en_reason = rasat::resume_block_reason(true);
+    CHECK_CONTAINS(en_reason, "agent is working");
+    rasat::set_lang(rasat::Lang::Tr);
+    const std::string tr_reason = rasat::resume_block_reason(true);
+    CHECK_CONTAINS(tr_reason, "ajan çalışırken");
+    rasat::set_lang(prev_lang);
+
+    // "/" oneri listesinde /resume (secili dilin birincil adi) ilk 8 icinde gorunur.
+    const std::vector<rasat::SuggestionEntry> entries = rasat::gui_suggestion_entries();
+    rasat::SlashSuggestModel model;
+    model.set_entries(entries);
+    CHECK(model.update("/"));
+    bool resume_visible = false;
+    const std::vector<size_t> &matches = model.matches();
+    for (size_t i = 0; i < matches.size(); ++i) {
+        const rasat::SuggestionEntry &e = entries[matches[i]];
+        if (e.name == "/resume" || e.name == "/devam")
+            resume_visible = true;
+    }
+    CHECK(resume_visible);
+    // /resume yazinca es anlamli da olsa oneri acik kalir.
+    CHECK(model.update("/resume"));
+    CHECK(model.visible());
+    const std::string primary =
+        (rasat::current_lang() == rasat::Lang::En) ? "/resume" : "/devam";
+    CHECK(model.completion() == primary + " ");
 }
 
 // ---------------------------------------------------------------- main
@@ -804,6 +884,7 @@ int main() {
     test_test_command();
     test_model_changes_session_requests();
     test_resume();
+    test_gui_resume_helpers();
 
     remove_tree(g_root);
     std::printf("%d/%d PASS\n", g_pass, g_pass + g_fail);

@@ -87,6 +87,10 @@ struct SlashHooks {
     // basari turev nesnenin swap'i hook'un icinde yapilir.
     std::function<bool(std::vector<SlashSessionInfo> &out, std::string &err)> list_sessions;
     std::function<bool(const std::string &session_id, std::string &err)> resume_session;
+    // v0.1.1: /resume engeli (orn. GUI'de ajan turu surerken). Bos olmayan
+    // deger komutu reddeder ve neden olarak kullaniciya yazilir; liste/surdurme
+    // hook'larina hic gidilmez. Bos/bos hook: engel yok.
+    std::function<std::string()> resume_block_reason;
 };
 
 struct SlashResult {

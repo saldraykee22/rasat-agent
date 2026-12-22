@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include "cJSON.h"
 #include "platform/proc_win32.h"
@@ -168,6 +169,34 @@ void delete_file(const std::string &utf8_path) {
     DeleteFileW(w.c_str());
 }
 
+// Buyuk cikti testleri icin satirlari OEM kod sayfasinda (cmd echo'nun urettigi
+// baytlarla ayni) dosyaya yazar. `type <dosya>` kabuk for dongusunden cok daha
+// hizli ve yuk altinda timeout'a takilmaz; kesme/UTF-8 donusumu ayni yoldan gecer.
+bool write_oem_lines(const std::string &utf8_path, const std::vector<std::string> &lines) {
+    std::string data;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        std::wstring w = rasat::proc_wide_from_utf8(lines[i]);
+        if (w.empty() && !lines[i].empty())
+            return false;
+        int n = WideCharToMultiByte(GetOEMCP(), 0, w.c_str(), (int)w.size(), NULL, 0, NULL, NULL);
+        if (n < 0)
+            return false;
+        std::string oem((size_t)n, '\0');
+        if (n > 0)
+            WideCharToMultiByte(GetOEMCP(), 0, w.c_str(), (int)w.size(), &oem[0], n, NULL, NULL);
+        data += oem;
+        data += "\r\n";
+    }
+    std::wstring path_w = rasat::proc_wide_from_utf8(utf8_path);
+    HANDLE h = CreateFileW(path_w.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+        return false;
+    DWORD wrote = 0;
+    BOOL ok = WriteFile(h, data.data(), (DWORD)data.size(), &wrote, NULL);
+    CloseHandle(h);
+    return ok != FALSE && (size_t)wrote == data.size();
+}
+
 // Gecerli UTF-8 mi? (kesme siniri ve hata JSON'u icin kati dogrulama)
 bool valid_utf8(const std::string &s) {
     size_t i = 0;
@@ -220,6 +249,12 @@ bool output_cut_count(const std::string &s, unsigned long long *value) {
     return true;
 }
 
+// Bu kosuya ozel ping kopyasinin adi (ör. rp_1234.exe). Paralel test kopyalari
+// ayni system ping.exe'ini kalabaliklastirmasin diye work dizinine kopyalanir;
+// boylece count_proc yalniz kendi sureclerimizi gorur.
+std::string g_ping_exe = "ping.exe";
+std::string g_ping_cmd = "ping";  // komut satirlarinda acik goreli yol (.\rp_<pid>.exe)
+
 int count_proc(const rasat::ToolContext &ctx, const char *image) {
     (void)ctx;
     // tasklist.exe Win2000'de ve XP Home'da yok; Toolhelp uc hedefte de var.
@@ -243,12 +278,15 @@ int count_proc(const rasat::ToolContext &ctx, const char *image) {
     return n;
 }
 
-// Onceki testlerden kalan ping surecleri varsa bitmesini bekle (taban cizgisi).
-void wait_no_ping(const rasat::ToolContext &ctx) {
-    for (int i = 0; i < 20; ++i) {
-        if (count_proc(ctx, "ping.exe") <= 0)
-            return;
-        Sleep(300);
+// Surec agacinin olmesini yukten bagimsiz olarak bekle (taban cizgisi/poll).
+bool wait_no_ping(const rasat::ToolContext &ctx, unsigned timeout_ms = 6000) {
+    DWORD t0 = GetTickCount();
+    for (;;) {
+        if (count_proc(ctx, g_ping_exe.c_str()) <= 0)
+            return true;
+        if (GetTickCount() - t0 >= timeout_ms)
+            return false;
+        Sleep(25);
     }
 }
 
@@ -286,16 +324,20 @@ DWORD WINAPI conc_thread(LPVOID p) {
 }
 
 // Kosu surerken ping sayisini ornekler: `start /b` gercekten torun dogurdu mu?
-struct ProbeArg {
+// Komut yardimci thread'de kosar, ana thread gorulene kadar poll eder; boylece
+// zamanlama (Sleep) yarisina degil gercek senkronizasyona dayanir.
+struct ProbeRunArg {
     const rasat::ToolContext *ctx;
-    DWORD delay_ms;
-    int count;
+    std::string command;
+    long timeout_ms;
+    Res res;
+    volatile LONG done;
 };
 
-DWORD WINAPI probe_thread(LPVOID p) {
-    ProbeArg *a = (ProbeArg *)p;
-    Sleep(a->delay_ms);
-    a->count = count_proc(*a->ctx, "ping.exe");
+DWORD WINAPI probe_run_thread(LPVOID p) {
+    ProbeRunArg *a = (ProbeRunArg *)p;
+    a->res = run_cmd(*a->ctx, a->command, a->timeout_ms);
+    InterlockedExchange(&a->done, 1);
     return 0;
 }
 
@@ -395,14 +437,35 @@ int main(int argc, char **argv) {
     }
 
     // --- calisma klasorleri -------------------------------------------------
-    std::string work = absolute_dir("build/tests/terminal/work");
-    std::string sub = absolute_dir("build/tests/terminal/work/sub");
+    // Her test kopyasi kendi work_<pid> ve kendi ping kopyasini kullanir; paralel
+    // kopyalar isaret dosyalarini/surec sayimini paylasmaz.
+    g_ping_exe = "rp_" + std::to_string((unsigned long)GetCurrentProcessId()) + ".exe";
+    std::string work = absolute_dir("build/tests/terminal/work_" +
+                                    std::to_string((unsigned long)GetCurrentProcessId()));
+    std::string sub = work + "\\sub";
     make_dirs(work);
     make_dirs(sub);
     CHECKM(GetFileAttributesW(rasat::proc_wide_from_utf8(work).c_str()) != INVALID_FILE_ATTRIBUTES,
            "calisma klasoru olusturulamadi: %s", work.c_str());
     CHECKM(GetFileAttributesW(rasat::proc_wide_from_utf8(sub).c_str()) != INVALID_FILE_ATTRIBUTES,
            "alt klasor olusturulamadi: %s", sub.c_str());
+    {
+        wchar_t sysdir[MAX_PATH + 1];
+        UINT sn = GetSystemDirectoryW(sysdir, (UINT)(sizeof sysdir / sizeof sysdir[0]));
+        std::wstring ping_src = sn > 0 ? std::wstring(sysdir, (size_t)sn) + L"\\ping.exe"
+                                       : std::wstring(L"C:\\Windows\\System32\\ping.exe");
+        std::wstring ping_dst =
+            rasat::proc_wide_from_utf8(work + "\\" + g_ping_exe);
+        delete_file(work + "\\" + g_ping_exe);
+        if (CopyFileW(ping_src.c_str(), ping_dst.c_str(), FALSE) != FALSE) {
+            g_ping_cmd = ".\\" + g_ping_exe;
+        } else {
+            g_ping_exe = "ping.exe";
+            g_ping_cmd = "ping";
+            CHECKM(false, "test ping kopyasi olusturulamadi: %s",
+                   rasat::proc_utf8_from_wide(ping_src).c_str());
+        }
+    }
 
     rasat::ToolContext ctx;
     ctx.cwd_utf8 = work;
@@ -448,8 +511,18 @@ int main(int argc, char **argv) {
     }
 
     // --- 5) buyuk cikti: kesme + cocuk kilitlenmemesi -----------------------
+    // 20000 satir ~190 KB: 64 KB boru tamponunu ve 32768 bayt sinirini asar; cocuk
+    // dolan boruda kilitlenmemeli (okuyucu surekli bosaltir), kesme ve bas/son korunur.
+    // Dosya `type` ile beslenir: kabuk `for /l` dongusu yuk altinda 60 sn
+    // timeout'unu asiyordu; ayni bayt akisi kesme/UTF-8 yolundan gecer.
     {
-        Res r = run_cmd(ctx, "for /l %i in (1,1,20000) do @echo satir%i", 60000);
+        std::vector<std::string> lines;
+        lines.reserve(20000);
+        for (int i = 1; i <= 20000; ++i)
+            lines.push_back("satir" + std::to_string(i));
+        std::string f = work + "\\big_out.txt";
+        CHECKM(write_oem_lines(f, lines), "buyuk cikti dosyasi olusturulamadi");
+        Res r = run_cmd(ctx, "type \"" + f + "\"", 60000);
         CHECKM(r.parsed && r.ok, "buyuk cikti komutu basarisiz: err=%s", r.error.c_str());
         CHECKM(r.truncated, "truncated=true bekleniyordu (cikti %lu bayt)",
                (unsigned long)r.output.size());
@@ -460,17 +533,18 @@ int main(int argc, char **argv) {
         CHECKM(contains(r.output, "kesildi"), "kesme isareti yok");
         CHECKM(r.duration_ms < 60000.0, "cocuk kilitlendi gibi: %.0f ms", r.duration_ms);
         CHECK(valid_utf8(r.output));
+        delete_file(f);
     }
 
     // --- 6) timeout ---------------------------------------------------------
     {
-        Res r = run_cmd(ctx, "ping -n 30 127.0.0.1", 1500);
+        Res r = run_cmd(ctx, g_ping_cmd + " -n 30 127.0.0.1", 1500);
         CHECKM(r.parsed && r.ok, "timeout komutu basarisiz: err=%s", r.error.c_str());
         CHECKM(r.timed_out, "timed_out=true bekleniyordu");
         CHECKM(r.duration_ms < 5000.0, "timeout cok uzun surdu: %.0f ms", r.duration_ms);
     }
 
-    wait_no_ping(ctx);
+    CHECKM(wait_no_ping(ctx), "timeout sonrasi ping sureci kaldi");
 
     // --- 6b) timeout'ta TORUN surec gercekten oldu mu? (O-07 duzeltmesi) ----
     // Isaret dosyasini alt `cmd /c` yazar; yalniz ust surec oldurulse dosya olusur.
@@ -481,7 +555,9 @@ int main(int argc, char **argv) {
         // Bu olmadan asil test "komut yanlis kuruldu" diye de yesil yanabilirdi.
         delete_file(marker);
         Res c = run_cmd(ctx,
-                        "cmd /c \"ping -n 2 127.0.0.1 >nul & echo bitti>" + marker + "\"", 20000);
+                        "cmd /c \"" + g_ping_cmd + " -n 2 127.0.0.1 >nul & echo bitti>" +
+                            marker + "\"",
+                        60000);
         CHECKM(c.parsed && c.ok, "kontrol komutu basarisiz: err=%s", c.error.c_str());
         CHECKM(!c.timed_out, "kontrol komutu zaman asimina ugramamali");
         CHECKM(GetFileAttributesW(marker_w.c_str()) != INVALID_FILE_ATTRIBUTES,
@@ -489,10 +565,13 @@ int main(int argc, char **argv) {
         delete_file(marker);
 
         Res r = run_cmd(ctx,
-                        "cmd /c \"ping -n 5 127.0.0.1 >nul & echo bitti>" + marker + "\"", 1200);
+                        "cmd /c \"" + g_ping_cmd + " -n 5 127.0.0.1 >nul & echo bitti>" +
+                            marker + "\"",
+                        1200);
         CHECKM(r.parsed && r.ok, "kill testi komutu basarisiz: err=%s", r.error.c_str());
         CHECKM(r.timed_out, "kill testi timeout uretmedi");
-        Sleep(4000);  // ping -n 5 ~4 sn: oldurulmediyse isaret dosyasi bu arada olusurdu
+        CHECKM(wait_no_ping(ctx), "torun ping sureci oldurulmedi");
+        Sleep(300);  // ping -n 5 ~4 sn: oldurulmediyse isaret dosyasi bu arada olusurdu
         CHECKM(GetFileAttributesW(marker_w.c_str()) == INVALID_FILE_ATTRIBUTES,
                "torun surec olmemis: isaret dosyasi olustu (%s)", marker.c_str());
         delete_file(marker);
@@ -502,26 +581,30 @@ int main(int argc, char **argv) {
     {
         std::string marker = work + "\\kill_marker2.txt";
         std::wstring marker_w = rasat::proc_wide_from_utf8(marker);
-        // Kontrol: ust cmd, torun bitene kadar beklerse isaret YAZILIR.
-        // Ayni tirnak kalibi hem kontrol hem asil testte kullanilir.
+        // Kontrol: ust cmd, torun isareti yazana kadar bekler; boylece yuk altinda
+        // iki ayri ping hizinin yarisina kalmaz. Ayni tirnak kalibi asil testtedir.
         delete_file(marker);
         Res c = run_cmd(ctx,
-                        "start /b cmd /c \"ping -n 2 127.0.0.1 >nul & echo bitti>" + marker +
-                            "\" & ping -n 4 127.0.0.1 >nul",
-                        20000);
+                        "start /b cmd /c \"" + g_ping_cmd +
+                            " -n 2 127.0.0.1 >nul & echo bitti>" + marker +
+                            "\" & for /l %i in (1,1,20) do @if not exist \"" + marker + "\" " +
+                            g_ping_cmd + " -n 2 127.0.0.1 >nul",
+                        90000);
         CHECKM(c.parsed && c.ok, "start /b kontrol komutu basarisiz: err=%s", c.error.c_str());
+        CHECKM(!c.timed_out, "start /b kontrol komutu zaman asimina ugramamali");
         CHECKM(GetFileAttributesW(marker_w.c_str()) != INVALID_FILE_ATTRIBUTES,
                "start /b kontrolu isareti gormedi (komut kurulumu bozuk)");
         delete_file(marker);
 
         Res r = run_cmd(ctx,
-                        "start /b cmd /c \"ping -n 4 127.0.0.1 >nul & echo bitti>" + marker +
-                            "\"",
+                        "start /b cmd /c \"" + g_ping_cmd +
+                            " -n 4 127.0.0.1 >nul & echo bitti>" + marker + "\"",
                         20000);
         CHECKM(r.parsed && r.ok, "start /b cmd komutu basarisiz: err=%s", r.error.c_str());
         CHECKM(!r.timed_out, "start /b cmd zaman asimina ugramamali");
         CHECKM(r.duration_ms < 3000.0, "start /b cmd hemen donmedi: %.0f ms", r.duration_ms);
-        Sleep(3500);  // ping -n 4 ~3 sn
+        CHECKM(wait_no_ping(ctx, 3000), "start /b torun ping sureci oldurulmedi");
+        Sleep(300);
         CHECKM(GetFileAttributesW(marker_w.c_str()) == INVALID_FILE_ATTRIBUTES,
                "start /b torun agaci olmemis: isaret dosyasi olustu (%s)", marker.c_str());
         delete_file(marker);
@@ -531,46 +614,59 @@ int main(int argc, char **argv) {
     // Eski kod: cmd hemen cikar, ping pipe'i tutar, fonksiyon 7 sn bekleyip
     // serbest kalmis yigina yazar (UAF). Yeni kod: job kapaninca ping olur.
     {
-        wait_no_ping(ctx);
-        int before = count_proc(ctx, "ping.exe");
+        CHECKM(wait_no_ping(ctx), "taban cizgisi temizlenemedi");
+        int before = count_proc(ctx, g_ping_exe.c_str());
         CHECKM(before == 0, "taban cizgisi: hala ping calisiyor (%d)", before);
 
         // Kontrol: kosu surerken gercekten bir ping yasiyor mu? (bosa dusmesin)
-        ProbeArg probe;
-        probe.ctx = &ctx;
-        probe.delay_ms = 1200;
-        probe.count = 0;
-        HANDLE ph = CreateThread(NULL, 0, probe_thread, &probe, 0, NULL);
+        // Komut worker thread'de kosar; ana thread ping gorulene kadar poll eder.
+        ProbeRunArg pr;
+        pr.ctx = &ctx;
+        pr.command = "start /b " + g_ping_cmd + " -n 8 127.0.0.1 & " + g_ping_cmd +
+                     " -n 4 127.0.0.1 >nul";
+        pr.timeout_ms = 30000;
+        pr.done = 0;
+        HANDLE ph = CreateThread(NULL, 0, probe_run_thread, &pr, 0, NULL);
         CHECK(ph != NULL);
-        Res p = run_cmd(ctx, "start /b ping -n 8 127.0.0.1 & ping -n 4 127.0.0.1 >nul", 30000);
+        int seen = 0;
         if (ph != NULL) {
-            WaitForSingleObject(ph, 20000);
+            DWORD poll0 = GetTickCount();
+            while (InterlockedCompareExchange(&pr.done, 0, 0) == 0) {
+                if (count_proc(ctx, g_ping_exe.c_str()) >= 1) {
+                    seen = 1;
+                    break;
+                }
+                if (GetTickCount() - poll0 > 30000)
+                    break;
+                Sleep(20);
+            }
+            WaitForSingleObject(ph, 40000);
             CloseHandle(ph);
         }
+        Res p = pr.res;
         CHECKM(p.parsed && p.ok, "esnek kosu basarisiz: err=%s", p.error.c_str());
         CHECKM(!p.timed_out, "esnek kosu zaman asimina ugramamali");
-        CHECKM(probe.count >= 1, "kontrol: kosu surerken ping gorulmedi (start calismadi?)");
-        CHECKM(count_proc(ctx, "ping.exe") == 0, "kontrol kosusundan sonra ping yasiyor");
+        CHECKM(seen >= 1, "kontrol: kosu surerken ping gorulmedi (start calismadi?)");
+        CHECKM(wait_no_ping(ctx, 3000), "kontrol kosusundan sonra ping yasiyor");
 
-        Res r = run_cmd(ctx, "start /b ping -n 15 127.0.0.1", 8000);
+        Res r = run_cmd(ctx, "start /b " + g_ping_cmd + " -n 15 127.0.0.1", 8000);
         CHECKM(r.parsed && r.ok, "start /b komutu basarisiz: err=%s", r.error.c_str());
         CHECKM(!r.timed_out, "start /b zaman asimina ugramamali (cmd hemen cikar)");
         CHECKM(r.duration_ms < 3000.0, "fonksiyon 3 sn'den gec dondu: %.0f ms", r.duration_ms);
-        Sleep(700);
-        int after = count_proc(ctx, "ping.exe");
+        CHECKM(wait_no_ping(ctx, 3000), "torun ping sureci oldurulmedi");
+        int after = count_proc(ctx, g_ping_exe.c_str());
         CHECKM(after == 0, "torun ping sureci yasiyor: before=%d after=%d", before, after);
     }
 
     // --- 6d) ic ice cmd /c cmd /c: tum agac olur ---------------------------
     {
-        wait_no_ping(ctx);
-        CHECK(count_proc(ctx, "ping.exe") == 0);
-        Res r = run_cmd(ctx, "cmd /c cmd /c ping -n 20 127.0.0.1", 1000);
+        CHECKM(wait_no_ping(ctx), "taban cizgisi temizlenemedi");
+        CHECK(count_proc(ctx, g_ping_exe.c_str()) == 0);
+        Res r = run_cmd(ctx, "cmd /c cmd /c " + g_ping_cmd + " -n 20 127.0.0.1", 1000);
         CHECKM(r.parsed && r.ok, "ic ice cmd komutu basarisiz: err=%s", r.error.c_str());
         CHECKM(r.timed_out, "ic ice cmd timeout uretmedi");
         CHECKM(r.duration_ms < 4000.0, "ic ice cmd timeout cok uzun: %.0f ms", r.duration_ms);
-        Sleep(800);
-        CHECKM(count_proc(ctx, "ping.exe") == 0, "ic ice cmd: ping hala yasiyor");
+        CHECKM(wait_no_ping(ctx, 3000), "ic ice cmd: ping hala yasiyor");
     }
 
     // --- 7) cancel_flag ile iptal ------------------------------------------
@@ -581,9 +677,9 @@ int main(int argc, char **argv) {
         cancel_flag = 0;
         HANDLE th = CreateThread(NULL, 0, cancel_thread, &arg, 0, NULL);
         CHECK(th != NULL);
-        Res r = run_cmd(ctx, "ping -n 30 127.0.0.1", 60000);
+        Res r = run_cmd(ctx, g_ping_cmd + " -n 30 127.0.0.1", 60000);
         if (th != NULL) {
-            WaitForSingleObject(th, 5000);
+            WaitForSingleObject(th, 15000);
             CloseHandle(th);
         }
         cancel_flag = 0;
@@ -700,7 +796,9 @@ int main(int argc, char **argv) {
                                      tmp_base[tmp_base.size() - 1] == '/'))
             tmp_base.erase(tmp_base.size() - 1);
         DWORD kc_tick = GetTickCount();
-        std::string kc_root = tmp_base + "\\rasat_kc01_" + std::to_string((unsigned long)kc_tick);
+        std::string kc_root = tmp_base + "\\rasat_kc01_" +
+                              std::to_string((unsigned long)GetCurrentProcessId()) + "_" +
+                              std::to_string((unsigned long)kc_tick);
         std::string kc_sub = kc_root + "\\a  b";
         CHECKM(CreateDirectoryW(rasat::proc_wide_from_utf8(kc_root).c_str(), NULL) != FALSE,
                "KC-01 gecici kok olusmadi");
@@ -824,8 +922,8 @@ int main(int argc, char **argv) {
 
     // --- 13) O-02: timeout_ms 0.5 zaman asimini KAPATMAZ -------------------
     {
-        Res r = run_raw(ctx,
-                        "{\"command\":\"ping -n 30 127.0.0.1\",\"timeout_ms\":0.5}");
+        Res r = run_raw(ctx, "{\"command\":\"" + g_ping_cmd +
+                                 " -n 30 127.0.0.1\",\"timeout_ms\":0.5}");
         CHECKM(r.parsed && r.ok, "0.5 ms timeout JSON'u bozuk: err=%s", r.error.c_str());
         CHECKM(r.timed_out, "timeout_ms=0.5 zaman asimi uretmedi");
         CHECKM(r.duration_ms < 5000.0, "0.5 ms timeout cok uzun: %.0f ms", r.duration_ms);
@@ -853,7 +951,10 @@ int main(int argc, char **argv) {
     {
         rasat::ToolContext c2 = ctx;
         c2.max_output_bytes = 8000;
-        Res r = run_cmd(c2, "for /l %i in (1,1,6000) do @echo çğışöüçğışöü", 60000);
+        std::vector<std::string> lines(6000, "çğışöüçğışöü");
+        std::string f = work + "\\tr_big_out.txt";
+        CHECKM(write_oem_lines(f, lines), "turkce cikti dosyasi olusturulamadi");
+        Res r = run_cmd(c2, "type \"" + f + "\"", 60000);
         CHECKM(r.parsed && r.ok, "turkce buyuk cikti basarisiz: err=%s", r.error.c_str());
         CHECKM(r.truncated, "turkce buyuk ciktida truncated=true bekleniyordu");
         CHECKM(r.output.size() <= (size_t)8000 + 64,
@@ -862,12 +963,16 @@ int main(int argc, char **argv) {
         CHECK(valid_utf8(r.output));
         CHECKM(contains(r.output, "kesildi"), "kesme isareti yok");
         CHECKM(contains(r.output, "çğışöü"), "bas tarafta turkce karakterler bozuk");
+        delete_file(f);
     }
 
     // --- 17) O-01b: OEM <= max ama UTF-8 > max -> kesilir ------------------
     // 4000 satir * "ğğğğ" = 24000 OEM bayt (<= 32768) ama 40000 UTF-8 bayt.
     {
-        Res r = run_cmd(ctx, "for /l %i in (1,1,4000) do @echo ğğğğ", 60000);
+        std::vector<std::string> lines(4000, "ğğğğ");
+        std::string f = work + "\\utf8_sisme.txt";
+        CHECKM(write_oem_lines(f, lines), "UTF-8 sisme dosyasi olusturulamadi");
+        Res r = run_cmd(ctx, "type \"" + f + "\"", 60000);
         CHECKM(r.parsed && r.ok, "UTF-8 sisme testi basarisiz: err=%s", r.error.c_str());
         CHECKM(r.truncated, "UTF-8 sismesinde truncated=true bekleniyordu (%lu bayt)",
                (unsigned long)r.output.size());
@@ -876,6 +981,7 @@ int main(int argc, char **argv) {
                (unsigned long)r.output.size());
         CHECK(valid_utf8(r.output));
         CHECKM(contains(r.output, "kesildi"), "kesme isareti yok (UTF-8 sisme)");
+        delete_file(f);
     }
 
     // --- 17c) NU-02: isaret OEM ve UTF-8 baytlarini karistirmamali ---------
@@ -885,7 +991,10 @@ int main(int argc, char **argv) {
     {
         rasat::ToolContext c2 = ctx;
         c2.max_output_bytes = 1000;
-        Res r = run_cmd(c2, "for /l %i in (1,1,1001) do @echo ─", 30000);
+        std::vector<std::string> lines(1001, "─");
+        std::string f = work + "\\nu02_box.txt";
+        CHECKM(write_oem_lines(f, lines), "NU-02 dosyasi olusturulamadi");
+        Res r = run_cmd(c2, "type \"" + f + "\"", 30000);
         CHECKM(r.parsed && r.ok, "NU-02 komutu basarisiz: err=%s", r.error.c_str());
         CHECKM(r.truncated, "NU-02 ciktisi kesilmedi");
         CHECK(valid_utf8(r.output));
@@ -894,6 +1003,7 @@ int main(int argc, char **argv) {
                r.output.c_str());
         CHECKM(cut == 2403ULL, "NU-02 OEM/UTF-8 karma birimi: cut=%lu, beklenen=2403",
                (unsigned long)cut);
+        delete_file(f);
     }
 
     // --- 18) U-05/O-05: cok kucuk max_output_bytes siniri ------------------
@@ -923,13 +1033,20 @@ int main(int argc, char **argv) {
     {
         rasat::ToolContext c2 = ctx;
         c2.max_output_bytes = 0;
-        Res r = run_cmd(c2, "for /l %i in (1,1,2000) do @echo x%i", 60000);
+        std::vector<std::string> lines;
+        lines.reserve(2000);
+        for (int i = 1; i <= 2000; ++i)
+            lines.push_back("x" + std::to_string(i));
+        std::string f = work + "\\unlim_out.txt";
+        CHECKM(write_oem_lines(f, lines), "sinirsiz cikti dosyasi olusturulamadi");
+        Res r = run_cmd(c2, "type \"" + f + "\"", 60000);
         CHECKM(r.parsed && r.ok, "sinirsiz cikti komutu basarisiz: err=%s", r.error.c_str());
         CHECK(!r.truncated);
         CHECKM(r.output.size() > 8000, "sinirsiz cikti beklenenden kucuk: %lu bayt",
                (unsigned long)r.output.size());
         CHECKM(contains(r.output, "x1\r\n"), "sinirsiz ciktida x1 yok");
         CHECKM(contains(r.output, "x2000"), "sinirsiz ciktida x2000 yok");
+        delete_file(f);
     }
 
     // --- 21) U-03: eszamanli proc_run cagrilari birbirine karismaz ---------
@@ -962,6 +1079,10 @@ int main(int argc, char **argv) {
     // CreateProcessW yol verilmediginde once uygulama dizinini arar. Sahte exe'yi
     // oraya koymak System32/PATH arama sirasindan bagimsiz, eski kodu gercekten
     // yakalayan bir testtir. Isaretin disari tasmasin diye surec CWD'si work'e alinir.
+    // Ayni uygulama dizinini paylasan paralel test kopyalari bu bolumu adli
+    // mutex ile sirayla kosar (taskkill.exe tek ad).
+    HANDLE ttk_mutex = CreateMutexW(NULL, FALSE, L"rasat_t_term_fake_taskkill_mutex");
+    DWORD ttk_waited = ttk_mutex != NULL ? WaitForSingleObject(ttk_mutex, 120000) : WAIT_FAILED;
     {
         wchar_t self[2048];
         DWORD sn = GetModuleFileNameW(NULL, self, (DWORD)(sizeof self / sizeof self[0]));
@@ -977,6 +1098,8 @@ int main(int argc, char **argv) {
         BOOL copied = sn > 0 && !app_dir.empty() && CopyFileW(self, fake_w.c_str(), FALSE);
         CHECKM(copied, "sahte taskkill uygulama dizinine kopyalanamadi (hata %lu)",
                (unsigned long)GetLastError());
+        CHECKM(ttk_waited == WAIT_OBJECT_0 || ttk_waited == WAIT_ABANDONED,
+               "taskkill bolumu mutex'i alinamadi");
 
         std::string mark_work = work + "\\fake_taskkill_ran.txt";
         std::string mark_cwd = absolute_dir("fake_taskkill_ran.txt");
@@ -992,9 +1115,10 @@ int main(int argc, char **argv) {
 
         Res r;
         if (copied && cwd_changed)
-            r = run_cmd(ctx, "ping -n 30 127.0.0.1", 900);
+            r = run_cmd(ctx, g_ping_cmd + " -n 30 127.0.0.1", 900);
         CHECKM(r.parsed && r.ok && r.timed_out, "taskkill testi timeout uretmedi");
-        Sleep(1200);
+        CHECKM(wait_no_ping(ctx, 3000), "taskkill testi sonrasi ping yasiyor");
+        Sleep(200);
 
         if (cwd_changed)
             SetCurrentDirectoryW(old_cwd);
@@ -1006,6 +1130,11 @@ int main(int argc, char **argv) {
                    INVALID_FILE_ATTRIBUTES,
                "onceki surec CWD'sinde taskkill isareti olustu: %s", mark_cwd.c_str());
         delete_file(fake);
+    }
+    if (ttk_mutex != NULL) {
+        if (ttk_waited == WAIT_OBJECT_0 || ttk_waited == WAIT_ABANDONED)
+            ReleaseMutex(ttk_mutex);
+        CloseHandle(ttk_mutex);
     }
 
 #ifdef RASAT_PROC_TEST
@@ -1026,14 +1155,13 @@ int main(int argc, char **argv) {
         CHECKM(rasat::proc_test_terminate_job_calls() >= 1,
                "NK-05: flag'siz job icin TerminateJobObject cagrilmadi");
 
-        rasat::ProcResult b = rasat::proc_run("cmd /c cmd /c ping -n 20 127.0.0.1",
-                                              ctx.cwd_utf8, 1000, NULL, 4096);
+        rasat::ProcResult b = rasat::proc_run(
+            "cmd /c cmd /c " + g_ping_cmd + " -n 20 127.0.0.1", ctx.cwd_utf8, 1000, NULL, 4096);
         CHECKM(b.started && b.timed_out, "NK-05: flag'siz job timeout uretmedi");
         CHECKM(rasat::proc_test_terminate_job_calls() >= 2,
                "NK-05: timeout'ta job agaci sonlandirilmadi");
         rasat::proc_test_reset();
-        Sleep(800);
-        CHECKM(count_proc(ctx, "ping.exe") == 0, "NK-05: timeout sonrasi ping yasiyor");
+        CHECKM(wait_no_ping(ctx, 3000), "NK-05: timeout sonrasi ping yasiyor");
     }
 
     // --- 24) NO-05: ilk CreateProcessW hatasi uc kez denenmemeli -----------
@@ -1069,16 +1197,15 @@ int main(int argc, char **argv) {
         wait_no_ping(ctx);
         rasat::proc_test_reset();
         rasat::proc_test_fail_assign(-1);  // Win8 oncesi ust job davranisi
-        rasat::ProcResult r = rasat::proc_run("cmd /c cmd /c ping -n 20 127.0.0.1",
-                                              ctx.cwd_utf8, 1000, NULL, 4096);
+        rasat::ProcResult r = rasat::proc_run(
+            "cmd /c cmd /c " + g_ping_cmd + " -n 20 127.0.0.1", ctx.cwd_utf8, 1000, NULL, 4096);
         unsigned snapshots = rasat::proc_test_snapshot_calls();
         CHECKM(r.started && r.timed_out, "NK-05: AssignProcessToJobObject yedegi calismadi");
         CHECKM(!r.warning.empty(), "NK-05: jobsuz Toolhelp yedegi uyari vermedi");
         CHECKM(snapshots == 1, "NU-04: agac oldurme %u snapshot aldi (1 bekleniyor)",
                snapshots);
         rasat::proc_test_reset();
-        Sleep(800);
-        CHECKM(count_proc(ctx, "ping.exe") == 0, "NK-05: Toolhelp yedegi ping'i birakti");
+        CHECKM(wait_no_ping(ctx, 3000), "NK-05: Toolhelp yedegi ping'i birakti");
     }
 #endif
 
@@ -1110,8 +1237,8 @@ int main(int argc, char **argv) {
         rasat::proc_test_reset();
         rasat::proc_test_fail_assign(-1);
         rasat::proc_test_throw_on_warning(true);
-        rasat::ProcResult r = rasat::proc_run("ping -n 10 127.0.0.1", ctx.cwd_utf8, 5000, NULL,
-                                              4096);
+        rasat::ProcResult r = rasat::proc_run(g_ping_cmd + " -n 10 127.0.0.1", ctx.cwd_utf8, 5000,
+                                              NULL, 4096);
         unsigned long leaked_pid = rasat::proc_test_last_pid();
         CHECKM(!r.started, "NK-06: enjekte bad_alloc disari sonuc yerine surec baslatti");
         CHECKM(leaked_pid != 0, "NK-06: enjekte surec PID'i kaydedilmedi");
@@ -1189,7 +1316,7 @@ int main(int argc, char **argv) {
         CHECKM(same_path(r1.new_cwd, win_abs), "YU-03: cd /d\"<win>\" new_cwd=%s beklenen=%s",
                r1.new_cwd.c_str(), win_abs.c_str());
 
-        std::string sub_sp = absolute_dir("build/tests/terminal/work/bosluklu alt");
+        std::string sub_sp = work + "\\bosluklu alt";
         make_dirs(sub_sp);
         Res r2 = run_cmd(ctx, "cd /D\"" + sub_sp + "\"");
         CHECKM(r2.parsed && r2.ok && r2.has_new_cwd,
@@ -1272,10 +1399,10 @@ int main(int argc, char **argv) {
 
     // Son kanit: testlerden kalan ping yok. count_proc artik proc_run/tasklist
     // kullanmadigi icin NK-06'nin eski kilit hatasindan da etkilenmez.
-    Sleep(300);
-    int final_ping = count_proc(ctx, "ping.exe");
+    CHECKM(wait_no_ping(ctx, 3000), "test sonrasi yetim ping sureci kaldi");
+    int final_ping = count_proc(ctx, g_ping_exe.c_str());
     CHECKM(final_ping == 0, "test sonrasi yetim ping sureci kaldi");
-    std::printf("Toolhelp son kontrol: ping.exe=%d\n", final_ping);
+    std::printf("Toolhelp son kontrol: %s=%d\n", g_ping_exe.c_str(), final_ping);
 
     std::printf("\n%d/%d PASS\n", g_checks - g_fail, g_checks);
     return g_fail == 0 ? 0 : 1;

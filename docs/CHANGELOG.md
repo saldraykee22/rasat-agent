@@ -3,6 +3,18 @@
 All notable changes to Rasat Agent are recorded here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.1.2-beta — 2026-12-22
+
+### Added
+- GUI `/resume` (`/devam`): list saved sessions and reopen one by number or id directly
+  from the window composer, sharing the same session-archive restore path as the sidebar
+  and safely rejecting resume requests while an agent turn is running.
+
+### Fixed
+- Test suite reliability under parallel load: `test_memory` now measures CPU time instead
+  of wall-clock latency, and `test_terminal` isolates temporary copies while preserving
+  the 20,000-line large-output pipe stress test.
+
 ## 0.1.1-beta — 2026-12-10
 
 ### Added
